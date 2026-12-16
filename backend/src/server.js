@@ -172,11 +172,34 @@ app.get('/api/customer/session/:code',async(req,res)=>{
  const [s]=await pool.query(`SELECT s.id,s.status,t.table_name,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status
  FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id WHERE s.session_code=?`,[req.params.code]);
  if(!s.length)return res.status(404).json({error:'Session not found'});
- const [orders]=await pool.query(`SELECT o.id,o.order_number,o.status,o.created_at,oi.item_name,oi.quantity,oi.line_total
- FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,[s[0].id]);
  const clientToken=String(req.query.client_token||'');
  const [registered]=clientToken ? await pool.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[s[0].id,clientToken]) : [[]];
+ const [orders]=registered.length ? await pool.query(`SELECT o.id,o.order_number,o.status,o.created_at,oi.item_name,oi.quantity,oi.line_total
+ FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,[s[0].id]) : [[]];
  res.json({session:s[0],orders,client_ordered:registered.length>0});
+});
+
+app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
+ const clientToken=String(req.body?.client_token||'');
+ if(!/^[0-9a-f-]{36}$/i.test(clientToken))return res.status(400).json({error:'Customer device token required'});
+ const conn=await pool.getConnection();
+ try{
+  await conn.beginTransaction();
+  const [sessions]=await conn.query('SELECT id,status FROM customer_sessions WHERE session_code=? LIMIT 1 FOR UPDATE',[req.params.code]);
+  if(!sessions.length){await conn.rollback();return res.status(404).json({error:'Session not found'});}
+  const session=sessions[0];
+  const [clients]=await conn.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[session.id,clientToken]);
+  if(!clients.length){await conn.rollback();return res.status(403).json({error:'Only a customer who placed an order can request the bill'});}
+  if(session.status==='PAYMENT_REQUESTED'){await conn.commit();return res.json({ok:true,message:'Final bill already requested'});}
+  if(session.status!=='ACTIVE'){await conn.rollback();return res.status(400).json({error:'Session is not active'});}
+  await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[session.id]);
+  await conn.commit();
+  res.json({ok:true,message:'Final bill requested'});
+ }catch(error){
+  await conn.rollback();
+  console.error('Customer bill request failed:',error);
+  res.status(500).json({error:'Could not request final bill'});
+ }finally{conn.release();}
 });
 
 // Menu management
@@ -348,6 +371,46 @@ app.get('/api/reports/summary',...staff,async(_,res)=>{
  res.json({revenue:sales.revenue,paid_bills:sales.paid_bills,total_orders:orders.total_orders,
   active_tables:tables.active_tables,total_tables:tableCount.total_tables,pending_orders:pending.pending_orders,
   weekly_sales:weeklySales,top_items:topItems,payments});
+});
+
+app.get('/api/reports/day',...staff,async(req,res)=>{
+ const date=String(req.query.date||'');
+ const parsedDate=new Date(`${date}T00:00:00.000Z`);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(parsedDate.getTime())||parsedDate.toISOString().slice(0,10)!==date){
+  return res.status(400).json({error:'Enter a valid date in YYYY-MM-DD format'});
+ }
+ try{
+  const [rows]=await pool.query(`SELECT o.id,o.session_id,o.order_number,o.status,o.created_at,t.table_name,s.status session_status,
+   b.payment_status,b.payment_method,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.paid_amount,
+   oi.item_name,oi.quantity,oi.line_total
+   FROM orders o JOIN customer_sessions s ON s.id=o.session_id
+   JOIN cafe_tables t ON t.id=s.table_id LEFT JOIN bills b ON b.session_id=s.id
+   JOIN order_items oi ON oi.order_id=o.id
+   WHERE o.created_at>=? AND o.created_at<DATE_ADD(?,INTERVAL 1 DAY)
+   ORDER BY o.created_at DESC,o.id DESC,oi.id`,[date,date]);
+  const orderMap=new Map();
+  for(const row of rows){
+   let order=orderMap.get(row.id);
+   if(!order){
+    order={id:row.id,session_id:row.session_id,order_number:row.order_number,status:row.status,created_at:row.created_at,table_name:row.table_name,
+     session_status:row.session_status,payment_status:row.payment_status||'UNPAID',payment_method:row.payment_method,
+     subtotal:Number(row.subtotal||0),tax_amount:Number(row.tax_amount||0),discount:Number(row.discount||0),
+     grand_total:Number(row.grand_total||0),paid_amount:Number(row.paid_amount||0),item_count:0,order_total:0,items:[]};
+    orderMap.set(row.id,order);
+   }
+   const quantity=Number(row.quantity),lineTotal=Number(row.line_total);
+   order.item_count+=quantity;order.order_total+=lineTotal;
+   order.items.push({item_name:row.item_name,quantity,line_total:lineTotal});
+  }
+  const [[sales]]=await pool.query(`SELECT COALESCE(SUM(grand_total),0) revenue,COUNT(*) paid_bills
+   FROM bills WHERE payment_status='PAID' AND paid_at>=? AND paid_at<DATE_ADD(?,INTERVAL 1 DAY)`,[date,date]);
+  const orders=[...orderMap.values()];
+  res.json({date,summary:{total_orders:orders.length,items_sold:orders.reduce((total,order)=>total+(order.status==='CANCELLED'?0:order.item_count),0),
+   paid_bills:sales.paid_bills,revenue:sales.revenue},orders});
+ }catch(error){
+  console.error('Daily order report failed:',error);
+  res.status(500).json({error:'Could not load daily order details'});
+ }
 });
 
 const port=process.env.PORT||5000;
