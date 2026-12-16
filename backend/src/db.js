@@ -31,7 +31,11 @@ const connection = databaseUrl
       database: process.env.DB_NAME || 'elevene11_cafe'
     };
 
-if (process.env.DB_SSL?.toLowerCase() === 'true') {
+const sslEnabled = process.env.DB_SSL
+  ? process.env.DB_SSL.toLowerCase() === 'true'
+  : Boolean(databaseUrl);
+
+if (sslEnabled) {
   connection.ssl = {
     rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED?.toLowerCase() !== 'false'
   };
