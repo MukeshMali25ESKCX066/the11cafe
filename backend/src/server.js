@@ -41,7 +41,15 @@ const admin = [requireAuth,allowRoles('ADMIN')];
 const staff = [requireAuth,allowRoles('ADMIN','MANAGER')];
 const money = n => Math.round(Number(n)*100)/100;
 
-app.get('/api/health',(_,res)=>res.json({ok:true,brand:'The Elevene 11 Cafe'}));
+app.get('/api/health',async(_,res)=>{
+ try{
+  await pool.query('SELECT id FROM users LIMIT 1');
+  res.json({ok:true,brand:'The Elevene 11 Cafe',database:'connected'});
+ }catch(error){
+  console.error('Database health check failed:',error);
+  res.status(503).json({ok:false,error:'Database unavailable'});
+ }
+});
 
 app.post('/api/auth/login', async(req,res)=>{
  try {
@@ -49,7 +57,7 @@ app.post('/api/auth/login', async(req,res)=>{
   const [rows]=await pool.query('SELECT * FROM users WHERE email=? AND active=1',[String(email||'').toLowerCase()]);
   if(!rows.length || !await bcrypt.compare(password||'',rows[0].password_hash)) return res.status(401).json({error:'Invalid email or password'});
   const u=rows[0]; res.json({token:signToken(u),user:{id:u.id,name:u.name,email:u.email,role:u.role}});
- } catch(e){res.status(500).json({error:'Login failed'});}
+ } catch(e){console.error('Login request failed:',e);res.status(500).json({error:'Login service unavailable; check server logs.'});}
 });
 app.get('/api/auth/me',requireAuth,(req,res)=>res.json({user:req.user}));
 
