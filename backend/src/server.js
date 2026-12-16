@@ -13,7 +13,11 @@ import { pool } from './db.js';
 import { signToken, requireAuth, allowRoles } from './auth.js';
 dotenv.config();
 const app = express();
-app.use(cors({origin:true}));
+const allowedOrigins = new Set((process.env.FRONTEND_URL || 'http://localhost:5173,http://localhost:5174').split(',').map(origin=>origin.trim()).filter(Boolean));
+app.use(cors({origin:(origin,callback)=>{
+ if(!origin||allowedOrigins.has(origin))return callback(null,true);
+ callback(new Error('Origin is not allowed by CORS'));
+}}));
 app.use(express.json({limit:'1mb'}));
 const uploadDirectory=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../uploads');
 fs.mkdirSync(uploadDirectory,{recursive:true});
