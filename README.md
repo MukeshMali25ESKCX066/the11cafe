@@ -6,6 +6,7 @@ A starter full-stack implementation for the cafe's **internal system**. The publ
 - Admin and Manager roles only
 - JWT-based login and protected dashboard routes
 - Table creation and QR-code generation
+- Admins and managers can download branded table QR posters
 - Table QR opens a customer menu
 - Customer menu displays image cards grouped by category
 - Menu management with image uploads, editable categories and item stock controls
