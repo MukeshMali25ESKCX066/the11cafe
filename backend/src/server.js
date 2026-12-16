@@ -156,7 +156,14 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
    const m=menu.find(x=>x.id===Number(item.menu_item_id));const q=Math.max(1,Math.min(50,Number(item.quantity)||1));
    await conn.query('INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)',[o.insertId,m.id,m.name,m.price,q,money(m.price*q)]);
   }
-  const [tot]=await conn.query('SELECT COALESCE(SUM(oi.line_total),0) subtotal FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? AND o.status<>"CANCELLED"',[session.id]);
+  const [tot] = await conn.query(
+   `SELECT COALESCE(SUM(oi.line_total), 0) AS subtotal
+    FROM orders o
+    JOIN order_items oi ON oi.order_id = o.id
+    WHERE o.session_id = ?
+    AND o.status <> 'CANCELLED'`,
+   [session.id]
+  );
   await conn.query('UPDATE bills SET subtotal=?,grand_total=? WHERE session_id=?',[tot[0].subtotal,tot[0].subtotal,session.id]);
   await conn.commit();res.status(201).json({order_id:o.insertId,order_number:orderNo,total:tot[0].subtotal});
  }catch(e){await conn.rollback();res.status(400).json({error:e.message||'Could not place order'});}finally{conn.release();}
