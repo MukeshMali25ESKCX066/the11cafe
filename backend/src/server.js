@@ -201,9 +201,14 @@ app.patch('/api/menu/categories/:id',...staff,async(req,res)=>{
 });
 app.get('/api/menu',...staff,async(_,res)=>{const [r]=await pool.query('SELECT m.*,c.name category FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id ORDER BY m.id DESC');res.json(r);});
 app.post('/api/menu',...staff,parseMenuImage,async(req,res)=>{
- const name=String(req.body.name||'').trim(),description=String(req.body.description||''),price=Number(req.body.price);
+ const name=typeof req.body.name==='string'?req.body.name.trim():String(req.body.name??'').trim();
+ const description=typeof req.body.description==='string'?req.body.description.trim():String(req.body.description??'').trim();
+ const priceText=typeof req.body.price==='string'?req.body.price.trim():String(req.body.price??'').trim();
+ const price=priceText?Number(priceText):NaN;
  const categoryId=req.body.category_id?Number(req.body.category_id):null;
- if(!name||name.length>150||!Number.isFinite(price)||price<0||description.length>500)return res.status(400).json({error:'Enter a valid item name, description and price'});
+ if(!name||name.length>150)return res.status(400).json({error:'Item name is required and must be 150 characters or fewer'});
+ if(!priceText||!Number.isFinite(price)||price<0)return res.status(400).json({error:'Enter a valid item price (0 or greater)'});
+ if(description.length>500)return res.status(400).json({error:'Description must be 500 characters or fewer'});
  if(categoryId!==null){if(!Number.isInteger(categoryId))return res.status(400).json({error:'Select a valid category'});const [categories]=await pool.query('SELECT id FROM menu_categories WHERE id=?',[categoryId]);if(!categories.length)return res.status(400).json({error:'Selected category does not exist'});}
  const imageUrl=req.file?`/uploads/${req.file.filename}`:String(req.body.image_url||'').trim()||null;
  if(imageUrl&&imageUrl.length>500)return res.status(400).json({error:'Image URL is too long'});
