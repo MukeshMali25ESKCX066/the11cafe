@@ -6,11 +6,16 @@ A starter full-stack implementation for the cafe's **internal system**. The publ
 - Admin and Manager roles only
 - JWT-based login and protected dashboard routes
 - Table creation and QR-code generation
+- Admins and managers can download branded table QR posters
 - Table QR opens a customer menu
+- Customer menu displays image cards grouped by category
 - Menu management with image uploads, editable categories and item stock controls
 - One active customer session per table
 - Customers can place multiple orders during that active session
 - Every new order is added to the same running bill/session
+- Customers can review previous orders from their active table session
+- Admins and managers can view saved order and payment details by date
+- Customers who have ordered can request the final bill from the QR menu
 - Kitchen/order status workflow
 - Manager records payment and ends the session
 - Seafoam/white visual theme
