@@ -16,7 +16,13 @@ services:
         value: "false"
       - key: JWT_SECRET
         generateValue: true
+      - key: TOTP_ENCRYPTION_KEY
+        sync: false
       - key: FRONTEND_URL
         sync: false
       - key: PUBLIC_BASE_URL
         sync: false
+      - key: UPI_VPA
+        sync: false
+      - key: UPI_PAYEE_NAME
+        value: The Elevene 11 Cafe

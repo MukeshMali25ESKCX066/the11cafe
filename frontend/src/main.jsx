@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import{createRoot}from'react-dom/client';
 import{BrowserRouter,Routes,Route,Navigate,Link,NavLink,useLocation,useNavigate,useParams}from'react-router-dom';
 import'./style.css';
@@ -9,6 +9,8 @@ import'./customer.css';
 import './qr-poster.css';
 import {generateTablePoster} from './qrPoster';
 import'./admin-pages.css';
+import Security from './Security.jsx';
+import BillingSessions from './BillingSessions.jsx';
 const HomePage=React.lazy(()=>import('./HomePage.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
@@ -16,13 +18,54 @@ const assetUrl=url=>url?.startsWith('/uploads/')&&apiOrigin?`${apiOrigin}${url}`
 const api=async(path,opts={})=>{const token=localStorage.getItem('token'),headers={...(opts.headers||{})};if(!(opts.body instanceof FormData))headers['Content-Type']='application/json';if(token)headers.Authorization='Bearer '+token;const r=await fetch(apiBaseUrl+path,{...opts,headers});let d;try{d=await r.json()}catch{throw Error(`Invalid server response (${r.status})`)}if(!r.ok)throw Error(d.error||'Request failed');return d};
 function useAuth(){const [user,setUser]=useState(()=>JSON.parse(localStorage.getItem('user')||'null'));return{user,setUser,logout:()=>{localStorage.removeItem('token');localStorage.removeItem('user');setUser(null)}}}
 function Protected({auth,children}){return auth.user?children:<Navigate to="/login" replace/>}
-function Login({auth}){const[form,S]=useState({email:'',password:''}),[err,E]=useState(''),[busy,B]=useState(false),nav=useNavigate();async function submit(e){e.preventDefault();B(true);E('');try{const d=await api('/auth/login',{method:'POST',body:JSON.stringify(form)});localStorage.setItem('token',d.token);localStorage.setItem('user',JSON.stringify(d.user));auth.setUser(d.user);nav('/dashboard')}catch(x){E(x.message)}finally{B(false)}}return <main className="login-wrap"><form className="login-card" onSubmit={submit}><img className="login-logo" src="/logo.png"/><h1>Welcome back</h1><p>Sign in to manage The Elevene 11 Cafe</p>{err&&<div className="error">{err}</div>}<label>Email<input type="email" required value={form.email} onChange={e=>S({...form,email:e.target.value})}/></label><label>Password<input type="password" required value={form.password} onChange={e=>S({...form,password:e.target.value})}/></label><button className="primary" disabled={busy}>{busy?'Signing in…':'Login to Dashboard'}</button><small>Authorized access · Admin & Manager only</small></form></main>}
+function Login({auth}){
+ const[form,S]=useState({email:'',password:''}),[err,E]=useState(''),[busy,B]=useState(false),[challenge,C]=useState(''),[code,K]=useState(''),[recovery,R]=useState(false),nav=useNavigate();
+ async function submit(e){
+  e.preventDefault();B(true);E('');
+  try{
+   if(!challenge){
+    const result=await api('/auth/login',{method:'POST',body:JSON.stringify(form)});
+    if(result.two_factor_required){C(result.challenge_token);return}
+    completeLogin(result);
+   }else{
+    const result=await api('/auth/2fa/verify',{method:'POST',body:JSON.stringify({
+     challenge_token:challenge,...(recovery?{recovery_code:code}:{code})
+    })});
+    completeLogin(result);
+   }
+  }catch(error){E(error.message)}
+  finally{B(false)}
+ }
+ function completeLogin(result){
+  localStorage.setItem('token',result.token);localStorage.setItem('user',JSON.stringify(result.user));
+  auth.setUser(result.user);nav('/dashboard');
+ }
+ function cancelChallenge(){C('');K('');R(false);E('')}
+ return <main className="login-wrap"><form className="login-card" onSubmit={submit}>
+  <img className="login-logo" src="/logo.png" alt="The Elevene 11 Cafe"/>
+  <h1>{challenge?'Verify your identity':'Welcome back'}</h1>
+  <p>{challenge?'Enter the current code from your authenticator app.':'Sign in to manage The Elevene 11 Cafe'}</p>
+  {err&&<div className="error" role="alert">{err}</div>}
+  {!challenge?<><label>Email<input type="email" autoComplete="username" required value={form.email} onChange={e=>S({...form,email:e.target.value})}/></label>
+   <label>Password<input type="password" autoComplete="current-password" required value={form.password} onChange={e=>S({...form,password:e.target.value})}/></label></>
+   :<><label>{recovery?'Recovery code':'6-digit authenticator code'}<input autoFocus required autoComplete={recovery?'off':'one-time-code'} inputMode={recovery?'text':'numeric'} maxLength={recovery?19:6} value={code} onChange={e=>K(recovery?e.target.value.toUpperCase():e.target.value.replace(/\D/g,'').slice(0,6))}/></label>
+    <button type="button" className="security-cancel" onClick={()=>{R(value=>!value);K('')}}>{recovery?'Use authenticator code':'Use a recovery code'}</button>
+    <button type="button" className="security-cancel" onClick={cancelChallenge}>Back to sign in</button></>}
+  <button className="primary" disabled={busy||Boolean(challenge&&!code)}>{busy?'Please wait…':challenge?'Verify and login':'Login to Dashboard'}</button>
+  {!challenge&&<small>Authorized access · Admin & Manager only</small>}
+ </form></main>
+}
 function Shell({auth,children}){
  const location=useLocation();
- const showGenericHeader=!['/dashboard','/tables','/menu','/orders','/history','/users','/settings'].some(path=>location.pathname.startsWith(path));
+ const showGenericHeader=!['/dashboard','/tables','/menu','/orders','/history','/users','/settings','/security','/billing'].some(path=>location.pathname.startsWith(path));
+ async function logout(){
+  try{await api('/auth/logout',{method:'POST'})}
+  catch(error){console.error('Server-side logout failed:',error)}
+  finally{auth.logout()}
+ }
  return <div className="shell"><aside><div className="brand"><img src="/logo.png"/><b>The Elevene 11 Cafe</b></div><nav className="sidebar-nav">
-  <NavLink to="/dashboard">▦ <span>Overview</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Orders & Kitchen</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink>{auth.user?.role==='ADMIN'&&<NavLink to="/users">♙ <span>User Accounts</span></NavLink>}
- </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={auth.logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}{children}</section></div>
+  <NavLink to="/dashboard">▦ <span>Overview</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Orders & Kitchen</span></NavLink><NavLink to="/billing">₹ <span>Live Billing</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink><NavLink to="/security">⌑ <span>Security</span></NavLink>{auth.user?.role==='ADMIN'&&<NavLink to="/users">♙ <span>User Accounts</span></NavLink>}
+ </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}{children}</section></div>
 }
 function Dashboard({auth}){const[d,S]=useState(null),[tables,T]=useState([]),[error,E]=useState('');useEffect(()=>{Promise.all([api('/reports/summary'),api('/tables'),api('/orders')]).then(([summary,rows,orders])=>{if(summary.total_tables==null)summary.total_tables=rows.length;if(summary.pending_orders==null)summary.pending_orders=new Set(orders.filter(x=>['NEW','ACCEPTED','PREPARING'].includes(x.status)).map(x=>x.id)).size;S(summary);T(rows)}).catch(e=>E(e.message))},[]);const money=n=>'₹'+Number(n||0).toLocaleString('en-IN');const hour=new Date().getHours();const greeting=hour<12?'Morning':hour<17?'Afternoon':'Evening';const firstName=auth.user?.name?.replace(/^Cafe\s+/i,'')||'Admin';const now=new Date();const dateKey=date=>{const y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${y}-${m}-${day}`};const salesByDate=new Map((d?.weekly_sales||[]).map(x=>[typeof x.day==='string'?x.day.slice(0,10):new Date(x.day).toISOString().slice(0,10),Number(x.revenue)]));const sales=Array.from({length:7},(_,i)=>{const day=new Date(now);day.setHours(0,0,0,0);day.setDate(day.getDate()-6+i);return{label:day.toLocaleDateString('en-IN',{weekday:'short'}),value:salesByDate.get(dateKey(day))||0}});const maxSales=Math.max(1000,...sales.map(x=>x.value));const axisMax=Math.ceil(maxSales/1000)*1000;const points=sales.map((x,i)=>({x:44+i*84,y:175-(x.value/axisMax)*145}));const line=points.map((p,i)=>`${i?'L':'M'}${p.x},${p.y}`).join(' ');const area=`${line} L${points[points.length-1].x},180 L${points[0].x},180 Z`;const methods=['UPI','CARD','CASH','OTHER'];const colors={UPI:'#079669',CARD:'#2589e8',CASH:'#ffb500',OTHER:'#ad38dc'};const amounts=Object.fromEntries((d?.payments||[]).map(x=>[x.method,Number(x.amount)]));const totalPayments=methods.reduce((sum,key)=>sum+(amounts[key]||0),0);let stop=0;const gradient=methods.map(key=>{const start=stop;stop+=totalPayments?(amounts[key]||0)/totalPayments*100:0;return `${colors[key]} ${start}% ${stop}%`}).join(', ');return <><div className="overview-heading"><div><h1>Good {greeting}, {firstName} <span>👋</span></h1><p>Here's what's happening in your cafe today.</p></div><div className="overview-date"><span>▣</span>{now.toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}<span>⌄</span></div></div>{error&&<div className="error overview-error">Dashboard data could not be loaded: {error}</div>}<div className="overview-stats"><article className="overview-stat"><span className="stat-icon mint">▣</span><div><small>Today's Revenue</small><strong>{d?money(d.revenue):'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon yellow">▱</span><div><small>Today's Orders</small><strong>{d?.total_orders??'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon blue">▰</span><div><small>Active Tables</small><strong>{d?`${String(d.active_tables).padStart(2,'0')} / ${String(d.total_tables).padStart(2,'0')}`:'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon coral">♨</span><div><small>Pending Orders</small><strong>{d?.pending_orders??'—'}</strong></div></article></div><div className="overview-middle"><section className="overview-panel sales-panel"><div className="section-heading"><h3>Sales Overview</h3><span className="period-label">Last 7 Days</span></div><div className="sales-chart"><svg viewBox="0 0 580 220" role="img" aria-label="Sales over the last seven days"><defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0d9c68" stopOpacity=".25"/><stop offset="100%" stopColor="#0d9c68" stopOpacity=".02"/></linearGradient></defs>{[0,1,2,3,4].map(i=>{const y=25+i*37.5;return <g key={i}><line x1="42" x2="566" y1={y} y2={y} className="chart-grid"/><text x="34" y={y+4} textAnchor="end" className="chart-label">{money(axisMax*(4-i)/4)}</text></g>})}<path d={area} fill="url(#salesFill)"/><path d={line} className="sales-line"/>{points.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="5" className="sales-point"/>)}{sales.map((item,i)=><text key={item.label} x={points[i].x} y="207" textAnchor="middle" className="chart-day">{item.label}</text>)}</svg></div></section><div className="overview-side"><section className="overview-panel quick-panel"><h3>Quick Actions</h3><div className="quick-actions"><Link to="/tables"><b>⊕</b><span>Add Table</span></Link><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><Link to="/tables"><b>▦</b><span>Generate QR</span></Link></div></section><section className="overview-panel live-panel"><div className="section-heading"><h3>Live Table Status</h3><Link to="/tables">View all ›</Link></div>{tables.length?<div className="live-tables">{tables.slice(0,6).map(t=>{const status=t.session_status==='PAYMENT_REQUESTED'?'Billing':t.session_id?'Occupied':'Available';return <div className={`live-table ${status.toLowerCase()}`} key={t.id}><b>{t.table_name}</b><span>{status}</span><i/></div>})}</div>:<p className="empty-overview">No tables to show yet.</p>}</section></div></div><div className="overview-bottom"><section className="overview-panel items-panel"><div className="section-heading"><h3>Most Ordered Items</h3><Link to="/menu">View menu ›</Link></div>{d?.top_items?.length?<div className="popular-items">{d.top_items.map(item=>{const max=d.top_items[0].quantity||1;return <div className="popular-item" key={item.name}><span className="item-mark">☕</span><b>{item.name}</b><span className="item-bar"><i style={{width:`${Math.max(4,Number(item.quantity)/max*100)}%`}}/></span><strong>{item.quantity}</strong></div>})}</div>:<p className="empty-overview">Orders will appear here as items are sold.</p>}</section><section className="overview-panel payments-panel"><div className="section-heading"><h3>Payment Overview</h3><span className="period-label">Today</span></div><div className="payment-content"><div className="payment-donut" style={{background:totalPayments?`conic-gradient(${gradient})`:undefined}}><div><small>Total</small><b>{money(totalPayments)}</b></div></div><div className="payment-legend">{methods.map(key=>{const amount=amounts[key]||0;const percent=totalPayments?Math.round(amount/totalPayments*100):0;return <div key={key}><i style={{background:colors[key]}}/><b>{key==='UPI'?'UPI':key[0]+key.slice(1).toLowerCase()}</b><span>{percent}%</span><strong>{money(amount)}</strong></div>})}</div></div></section></div></>}
 function Tables(){const[rows,setRows]=useState([]),[name,setName]=useState(''),[qr,setQr]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[view,setView]=useState('floor'),[selectedId,setSelectedId]=useState(null),[showAdd,setShowAdd]=useState(false),[loading,setLoading]=useState(true);async function load(){try{const data=await api('/tables');setRows(data);setSelectedId(current=>data.some(table=>table.id===current)?current:data[0]?.id??null);setError('')}catch(e){setError(e.message)}finally{setLoading(false)}}useEffect(()=>{load();const timer=setInterval(load,10000);return()=>clearInterval(timer)},[]);const selected=rows.find(table=>table.id===selectedId)||null;const statusOf=table=>table.session_status==='PAYMENT_REQUESTED'?'Billing':table.session_id?'Occupied':'Available';const statusClass=table=>statusOf(table).toLowerCase();const filtered=rows.filter(table=>table.table_name.toLowerCase().includes(search.trim().toLowerCase()));const counts={total:rows.length,occupied:rows.filter(table=>statusOf(table)==='Occupied').length,available:rows.filter(table=>statusOf(table)==='Available').length,billing:rows.filter(table=>statusOf(table)==='Billing').length};const money=value=>'₹'+Number(value||0).toLocaleString('en-IN');async function add(event){event.preventDefault();setError('');setMessage('');try{await api('/tables',{method:'POST',body:JSON.stringify({table_name:name.trim()})});setName('');setShowAdd(false);setMessage('Table added.');await load()}catch(e){setError(e.message)}}async function showQr(id){setError('');setMessage('');try{const table=rows.find(item=>item.id===id);if(!table)throw Error('Table not found.');const code=await api(`/tables/${id}/qr`);setSelectedId(id);setQr(code);await generateTablePoster(table,code.url);setMessage(`${table.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadPoster(){if(!selected||!qr?.url)return setError('Select a table first.');setError('');try{await generateTablePoster(selected,qr.url);setMessage(`${selected.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadQr(){if(!selected)return setError('Select a table first.');setError('');try{const code=await api(`/tables/${selected.id}/qr`);const link=document.createElement('a');link.href=code.qr;link.download=`${selected.table_name.replace(/\\s+/g,'-').toLowerCase()}-qr.png`;link.click()}catch(e){setError(e.message)}}async function printQr(){if(!selected)return setError('Select a table first.');setError('');try{const code=await api(`/tables/${selected.id}/qr`);setQr(code);window.setTimeout(()=>window.print(),250)}catch(e){setError(e.message)}}async function checkout(table){const method=prompt('Payment method: CASH, UPI, CARD or OTHER','CASH');if(!method)return;const amount=prompt('Amount received (₹)',String(table.grand_total||0));if(amount===null)return;setError('');try{await api(`/sessions/${table.session_id}/pay-and-close`,{method:'POST',body:JSON.stringify({payment_method:method.toUpperCase(),paid_amount:Number(amount)})});setMessage(`Payment recorded and ${table.table_name} session ended.`);await load()}catch(e){setError(e.message)}}const elapsed=selected?.session_started_at?`${Math.max(1,Math.floor((Date.now()-new Date(selected.session_started_at).getTime())/60000))} min`:'—';return <div className="tables-page"><div className="tables-page-heading"><div><h1>Tables & QR Management</h1><p>Manage tables, sessions and QR codes efficiently.</p></div><div className="tables-date"><span>▣</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div><div className="table-summary"><article className="table-stat total"><span>▤</span><div><strong>{counts.total}</strong><small>Total Tables</small></div></article><article className="table-stat occupied"><span>▤</span><div><strong>{counts.occupied}</strong><small>Occupied</small></div></article><article className="table-stat available"><span>▤</span><div><strong>{counts.available}</strong><small>Available</small></div></article><article className="table-stat billing"><span>▣</span><div><strong>{counts.billing}</strong><small>Billing</small></div></article><div className="tables-brand-banner"><div><b>The Elevene 11 Cafe</b><span>Eat Good · Feel Good</span></div><img src="/logo.png" alt="The Elevene 11 Cafe logo"/></div></div><div className="tables-toolbar"><div className="table-view-switch"><button className={view==='floor'?'active':''} onClick={()=>setView('floor')}>▦ Floor Plan View</button><button className={view==='grid'?'active':''} onClick={()=>setView('grid')}>▤ Grid View</button></div><label className="table-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search table... (e.g. T01)"/></label><button className="primary add-table-button" onClick={()=>setShowAdd(value=>!value)}>＋ Add Table</button><button className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button><button className="toolbar-button" onClick={printQr}>▣ Print QR</button></div>{showAdd&&<form className="table-create-form" onSubmit={add}><label>New table name<input autoFocus placeholder="e.g. Table 07" value={name} onChange={event=>setName(event.target.value)} required/></label><button className="primary">Save Table</button><button type="button" onClick={()=>{setShowAdd(false);setName('')}}>Cancel</button></form>}{error&&<p className="error tables-message">{error}</p>}{message&&<p className="notice tables-message">{message}</p>}<div className={`tables-layout ${view==='floor'?'floor-layout':'grid-layout'}`}>{view==='floor'&&<section className="floor-plan-panel"><div className="tables-panel-heading"><div><h2>Floor Plan View</h2><small>Indoor Section</small></div><span className="floor-tag">INDOOR⌄</span></div><div className="floor-map"><div className="floor-counter"><span>THE ELEVEN 11 CAFE</span><i>☕　☕　☕</i></div><div className="floor-tables">{filtered.map(table=><button key={table.id} className={`floor-table ${statusClass(table)} ${selectedId===table.id?'selected':''}`} onClick={()=>setSelectedId(table.id)}><span>▤</span><b>{table.table_name}</b><small>{statusOf(table)}</small></button>)}</div><div className="floor-entry">↧　ENTRY</div><div className="floor-legend"><span><i className="available-dot"/>Available</span><span><i className="occupied-dot"/>Occupied</span><span><i className="billing-dot"/>Billing</span></div></div></section>}<section className={`all-tables-panel ${view==='grid'?'expanded':''}`}><div className="tables-panel-heading"><div><h2>All Tables ({filtered.length})</h2><small>{search?`Search results for “${search}”`:'Select a table to view its session and QR.'}</small></div><button className="text-action" onClick={()=>setSearch('')}>View All ›</button></div>{loading?<p className="empty-tables">Loading tables…</p>:filtered.length?<div className="managed-table-grid">{filtered.map(table=>{const status=statusOf(table);return <article className={`managed-table-card ${statusClass(table)} ${selectedId===table.id?'selected':''}`} key={table.id}><div className="managed-table-top"><div className={`table-thumb ${statusClass(table)}`}><span>▤</span><small>TABLE QR</small></div><div className="managed-table-info"><div className="managed-table-name"><b>{table.table_name}</b><span className={`table-status ${statusClass(table)}`}><i/> {status}</span></div><strong>{money(table.grand_total)}</strong><small>{table.session_id?status==='Billing'?'Payment pending':'Session active':'Ready for customers'}</small></div></div><div className="managed-table-actions"><button className="primary" onClick={()=>setSelectedId(table.id)}>◉ View Details</button><button className="qr-action" aria-label={`Generate or view ${table.table_name} QR poster`} onClick={()=>showQr(table.id)}>▦</button></div></article>})}</div>:<p className="empty-tables">{search?'No matching tables.':'No tables created yet. Add a table to generate its QR code.'}</p>}</section><aside className="active-session-panel">{selected?<><div className="active-session-heading"><b>{selected.session_id?'Active Session':'Table Details'}</b><span>⌄</span></div><div className={`session-table-illustration ${statusClass(selected)}`}><span>▤</span></div><h2>{selected.table_name}</h2><span className={`table-status ${statusClass(selected)}`}><i/> {statusOf(selected)}</span>{selected.session_id?<div className="session-details"><div><i>◷</i><span>Started at<small>{selected.session_started_at?new Date(selected.session_started_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'—'}</small></span></div><div><i>◷</i><span>Duration<small>{elapsed}</small></span></div><div><i>▤</i><span>Total amount<small>{money(selected.grand_total)}</small></span></div></div>:<p className="session-ready">Ready for customers. Scan this table's QR to start a session.</p>}<button className="primary session-qr-button" onClick={()=>showQr(selected.id)}>▦ Generate / View QR Poster</button>{selected.session_id&&<button className="close-session-button" onClick={()=>checkout(selected)}>✓ Close Session</button>}</>:<div className="empty-session"><span>▤</span><h2>No table selected</h2><p>Add a table or choose one from the floor plan.</p></div>}</aside></div><div className="tables-bottom-row"><section className="table-quick-panel"><h2>⚡ Quick Actions</h2><div className="table-quick-actions"><button onClick={()=>setShowAdd(true)}><b>⊕</b><span>Add Table</span></button><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><button onClick={()=>selected?showQr(selected.id):setError('Create or select a table first.')}><b>▦</b><span>Generate QR</span></button></div></section><section className="table-qr-promo"><div><b>Scan. Order. Enjoy!</b><span>The Elevene 11 Cafe</span><small>Each table has a unique QR code for ordering.</small></div><img src="/logo.png" alt="Cafe logo"/></section></div>{qr&&<div className="modal qr-modal" role="dialog" aria-modal="true" aria-label="Table QR code"><div className="modal-card"><button className="close" onClick={()=>setQr(null)} aria-label="Close QR dialog">✕</button><h3>{selected?.table_name||'Table'} QR Code</h3><p>Scan to open the menu for this table.</p><img className="qr" src={qr.qr} alt={`QR code for ${selected?.table_name||'table'}`}/><p className="qr-url">{qr.url}</p><div className="qr-modal-actions"><button className="primary" onClick={downloadPoster}>Download Poster</button><button className="secondary" onClick={downloadQr}>Download QR Code</button></div></div></div>}</div>}
@@ -84,9 +127,85 @@ function CustomerOrderHistory({orders,money}){
  </section>
 }
 
+function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
+ const[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const request=data.payment_request;
+ const bill=data.bill||{};
+ async function selectMethod(method){
+  setBusy(true);setError('');setMessage('');
+  try{
+   await api(`/customer/session/${data.session.code}/payment-request`,{
+    method:'POST',body:JSON.stringify({client_token:clientToken,method})
+   });
+   setMessage(method==='CASH'?'Cash selected. Please pay at the counter.':'UPI payment instructions are ready.');
+   await onRefresh();
+  }catch(requestError){setError(requestError.message)}
+  finally{setBusy(false)}
+ }
+ async function uploadProof(event){
+  const file=event.target.files?.[0];
+  if(!file)return;
+  const form=new FormData();
+  form.append('proof',file);
+  form.append('session_code',data.session.code);
+  setBusy(true);setError('');setMessage('');
+  try{
+   await api(`/bills/${request.id}/payment-proof`,{method:'POST',body:form});
+   setMessage('Proof uploaded for review. The cafe must verify the payment in its bank or UPI app.');
+   await onRefresh();
+  }catch(requestError){setError(requestError.message)}
+  finally{setBusy(false);event.target.value=''}
+ }
+ const choosePayment=!request||request.status==='AWAITING_METHOD'||request.status==='REJECTED';
+ return <section className="customer-final-bill">
+  <div className="customer-final-bill-heading">
+   <div><small>FINAL BILL · {data.table.table_name}</small><h1>Your table bill</h1><p>Ordering is locked after the final bill request.</p></div>
+   <span className="customer-bill-lock">▣ Locked</span>
+  </div>
+  {error&&<p className="error customer-payment-message" role="alert">{error}</p>}
+  {message&&<p className="notice customer-payment-message" role="status">{message}</p>}
+  {request?.status==='REJECTED'&&<p className="customer-payment-rejected">The cafe could not confirm the previous payment. Choose a method to try again.</p>}
+  <div className="customer-bill-layout">
+   <div className="customer-bill-orders">
+    <h2>Your orders</h2>
+    <CustomerOrderHistory orders={orders} money={money}/>
+   </div>
+   <aside className="customer-bill-summary">
+    <h2>Bill summary</h2>
+    <div><span>Subtotal</span><b>{money(bill.subtotal)}</b></div>
+    <div><span>Tax / GST</span><b>{money(bill.tax_amount)}</b></div>
+    {Number(bill.discount)>0&&<div><span>Discount</span><b>−{money(bill.discount)}</b></div>}
+    <footer><span>Total due</span><strong>{money(bill.grand_total)}</strong></footer>
+   </aside>
+  </div>
+  {choosePayment?(
+   <div className="customer-payment-choice">
+    <div><h2>Select payment method</h2><p>Payment is confirmed by the cafe staff; screenshots do not count as verification.</p></div>
+    <div className="customer-payment-methods">
+     <button type="button" className="customer-payment-method" disabled={busy} onClick={()=>selectMethod('CASH')}>
+      <b>Cash</b><span>Pay at the counter</span>
+     </button>
+     <button type="button" className="customer-payment-method" disabled={busy||!data.upi_configured} onClick={()=>selectMethod('UPI')}>
+      <b>UPI</b><span>{data.upi_configured?'Scan a dynamic QR or open your UPI app':'Cafe UPI is not configured yet'}</span>
+     </button>
+    </div>
+   </div>
+  ):(
+   <div className="customer-payment-instructions">
+    <div className="customer-payment-heading"><div><h2>{request.method==='UPI'?'Pay by UPI':'Pay at the counter'}</h2><p>{request.method==='UPI'?'Use the QR or open your UPI app. The cafe will verify the credit manually.':'Tell the manager your table number and pay the bill in cash.'}</p></div><span className={`customer-payment-state ${request.status.toLowerCase()}`}>{request.status==='PROOF_UPLOADED'?'Proof uploaded':request.status==='VERIFIED'?'Verified':'Awaiting verification'}</span></div>
+    {request.method==='UPI'&&data.upi_qr&&<div className="customer-upi-payment"><img src={data.upi_qr} alt="Dynamic UPI payment QR"/><div><b>{money(bill.grand_total)}</b><span>Reference: {request.reference}</span><a className="primary" href={data.upi_link}>Pay with UPI app</a></div></div>}
+    {request.method==='UPI'&&!data.upi_qr&&<p className="customer-payment-rejected">UPI instructions are temporarily unavailable. Please contact the cafe manager.</p>}
+    {request.method==='UPI'&&request.status!=='VERIFIED'&&<label className="customer-proof-upload">Optional payment screenshot (not automatic verification)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadProof}/><small>JPG, PNG or WebP · up to 5 MB</small></label>}
+    {request.status==='VERIFIED'&&<p className="customer-payment-confirmed">Payment verified. The manager is closing this table session.</p>}
+   </div>
+  )}
+ </section>
+}
+
 function Customer(){
  const{token}=useParams();
  const[data,setData]=useState(null),[cart,setCart]=useState({}),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[historyOpen,setHistoryOpen]=useState(false);
+ const orderRequestId=useRef(null),orderInFlight=useRef(false);
  const clientToken=useState(()=>{let value=sessionStorage.getItem('e11_customer_device');if(!value){value=crypto.randomUUID();sessionStorage.setItem('e11_customer_device',value)}return value})[0];
  const itemCount=Object.values(cart).reduce((total,quantity)=>total+quantity,0);
  const cartItems=data?.menu.filter(item=>cart[item.id]>0)||[];
@@ -100,9 +219,9 @@ function Customer(){
   order.items.push(row);order.total+=Number(row.line_total||0);
  }
  const historyOrders=[...historyMap.values()];
- async function load(){try{setData(await api(`/customer/${token}`))}catch(error){setMessage(error.message)}}
+ async function load(){try{const next=await api(`/customer/${token}`);setData(next);return next}catch(error){setMessage(error.message);return null}}
  useEffect(()=>{load();api('/settings/google-review').then(value=>setReview(value.url||''));},[token]);
- async function refreshSession(){if(!data?.session?.code)return;try{const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);setClosed(value.session.status==='CLOSED');setEligible(!!value.client_ordered);setOrderHistory(value.orders||[])}catch{}}
+ async function refreshSession(){if(!data?.session?.code)return;try{const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);setClosed(false);setEligible(!!value.client_ordered);setOrderHistory(value.orders||[]);setData(current=>current?{...current,session:{...current.session,status:value.session.status},bill:{...current.bill,...value.session},payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference}:null,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_configured:value.upi_configured}:current)}catch(error){if(error.message==='This customer session is closed'){setClosed(true);setOrderHistory([])}}}
  useEffect(()=>{if(!data?.session?.code)return;refreshSession();const timer=setInterval(refreshSession,5000);return()=>clearInterval(timer)},[data?.session?.code]);
  useEffect(()=>{
   if(!cartOpen)return;
@@ -112,22 +231,28 @@ function Customer(){
   window.addEventListener('keydown',closeOnEscape);
   return()=>{document.body.style.overflow=previousOverflow;window.removeEventListener('keydown',closeOnEscape)};
  },[cartOpen,ordering]);
- function updateQuantity(id,quantity){setCart(current=>{const next={...current};if(quantity<=0)delete next[id];else next[id]=quantity;return next})}
+ function updateQuantity(id,quantity){orderRequestId.current=null;setCart(current=>{const next={...current};if(quantity<=0)delete next[id];else next[id]=quantity;return next})}
  async function order(){
-  if(!cartItems.length)return;
+  if(!cartItems.length||orderInFlight.current)return;
+  orderInFlight.current=true;
   setOrdering(true);setCartError('');
   try{
+   const requestId=orderRequestId.current||crypto.randomUUID();
+   orderRequestId.current=requestId;
    const items=cartItems.map(item=>({menu_item_id:Number(item.id),quantity:cart[item.id]}));
-   const result=await api(`/customer/${token}/orders`,{method:'POST',body:JSON.stringify({items,session_code:data.session.code,client_token:clientToken})});
-   setMessage(`Order ${result.order_number} placed!`);setCart({});setCartOpen(false);await load();await refreshSession();
+   const result=await api(`/customer/${token}/orders`,{method:'POST',body:JSON.stringify({items,session_code:data.session.code,client_token:clientToken,client_request_id:requestId})});
+   setMessage(`Order ${result.order_number} placed!`);setCart({});orderRequestId.current=null;setCartOpen(false);await load();await refreshSession();
   }catch(error){setCartError(error.message)}
-  finally{setOrdering(false)}
+  finally{orderInFlight.current=false;setOrdering(false)}
  }
- async function requestBill(){try{await api(`/customer/session/${data.session.code}/request-payment`,{method:'POST',body:JSON.stringify({client_token:clientToken})});setMessage('Final bill requested. Please wait for the manager.');await load();await refreshSession()}catch(error){setMessage(error.message)}}
- if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed by the manager.</p>{eligible&&review&&<a className="primary review-button" href={review} target="_blank" rel="noreferrer">★ Leave us a Google Review</a>}{eligible&&<CustomerOrderHistory orders={historyOrders} money={money} />}{!eligible&&<p className="muted">This device did not place an order in this session.</p>}<div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, you can reopen this table's menu and start a fresh order session.</p><button className="secondary visit-button" onClick={()=>window.location.reload()}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
+ async function requestBill(){if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}try{await api(`/customer/session/${data.session.code}/request-payment`,{method:'POST',body:JSON.stringify({client_token:clientToken})});setMessage('Final bill requested. Ordering is now locked.');await load();await refreshSession()}catch(error){setMessage(error.message)}}
+ async function refreshCheckout(){await load();await refreshSession()}
+ if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed by the manager. Customer access to its orders and bill has ended.</p>{eligible&&review&&<a className="primary review-button" href={review} target="_blank" rel="noreferrer">★ Leave us a Google Review</a>}<div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, scan the table QR again to start a fresh session.</p><button className="secondary visit-button" onClick={()=>window.location.reload()}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
  if(!data)return <main className="customer"><img src="/logo.png" className="customer-logo"/><p>{message||'Loading menu…'}</p></main>;
  return <main className="customer customer-ordering">
   <div className="customer-topbar"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><span className="pill green">{data.table.table_name} · {data.session.status==='PAYMENT_REQUESTED'?'Payment requested':'Session active'}</span></div>
+  {data.session.status==='PAYMENT_REQUESTED'?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout}/>:(
+  <>
   <div className="customer-menu-intro"><div><small>FRESHLY PREPARED FOR YOU</small><h1>Our Menu</h1><p>Choose your favourites. Add more items anytime before checkout.</p></div><span className="customer-menu-mark" aria-hidden="true">✦</span></div>
   {message&&<div className="notice customer-message" role="status">{message}</div>}
   {eligible&&<CustomerOrderHistory orders={historyOrders} money={money}/>}
@@ -143,13 +268,13 @@ function Customer(){
   </div>
   <div className="customer-total"><div className="customer-total-inner">
    <div className="customer-total-info"><span>{itemCount} {itemCount===1?'item':'items'} in your cart</span><b>{money(subtotal)}</b></div>
-   <div className="customer-total-actions"><button className="secondary request-bill-button" disabled={!eligible||data.session.status!=='ACTIVE'} onClick={requestBill}>{data.session.status==='PAYMENT_REQUESTED'?'Bill requested':eligible?'Request final bill':'Order to request bill'}</button><button className="primary review-cart-button" disabled={!itemCount} onClick={()=>{setCartError('');setCartOpen(true)}}>Review Cart <span>→</span></button></div>
+   <div className="customer-total-actions"><button className="secondary request-bill-button" disabled={!eligible||itemCount>0||data.session.status!=='ACTIVE'} onClick={requestBill}>{itemCount?'Place or clear cart first':eligible?'Request final bill':'Order to request bill'}</button><button className="primary review-cart-button" disabled={!itemCount||data.session.status!=='ACTIVE'} onClick={()=>{setCartError('');setCartOpen(true)}}>Review Cart <span>→</span></button></div>
   </div></div>
   {cartOpen&&<div className="cart-overlay" onMouseDown={event=>{if(event.target===event.currentTarget&&!ordering)setCartOpen(false)}}>
    <section className="cart-panel" role="dialog" aria-modal="true" aria-labelledby="cart-title">
     <header className="cart-header"><div className="cart-header-icon" aria-hidden="true">🛒<span>{itemCount}</span></div><div className="cart-header-copy"><h2 id="cart-title">Your Cart</h2><p>Review your order before placing it</p></div><button className="cart-close" aria-label="Close cart" disabled={ordering} onClick={()=>setCartOpen(false)}>×</button></header>
     <div className="cart-body">
-     <section className="cart-items-section" aria-label="Cart items"><div className="cart-items-heading"><div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>{itemCount>0&&<button className="cart-clear-link" onClick={()=>{setCart({});setCartError('')}}>Clear cart</button>}</div>
+     <section className="cart-items-section" aria-label="Cart items"><div className="cart-items-heading"><div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>{itemCount>0&&<button className="cart-clear-link" onClick={()=>{setCart({});setOrderRequestId(null);setCartError('')}}>Clear cart</button>}</div>
       {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
        <div className="cart-item-image">{item.image_url?<img src={assetUrl(item.image_url)} alt={item.name}/>:<span aria-hidden="true">🍽️</span>}</div>
        <div className="cart-item-details"><h4>{item.name}</h4><p>{item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
@@ -159,9 +284,10 @@ function Customer(){
      </section>
      <aside className="cart-summary"><div className="cart-summary-heading"><span aria-hidden="true">◆</span><h3>Order Summary</h3></div><div className="cart-summary-content"><div className="cart-summary-row"><span>Items</span><b>{itemCount}</b></div><div className="cart-summary-row"><span>Subtotal</span><b>{money(subtotal)}</b></div><div className="cart-summary-total"><span>Total</span><strong>{money(subtotal)}</strong></div><p>Any applicable taxes or discounts will be confirmed when your bill is prepared.</p><div className="cart-summary-note"><span aria-hidden="true">✓</span>Freshly prepared, just for you</div></div></aside>
     </div>
-    <footer className="cart-footer"><button className="cart-clear-button" disabled={!itemCount||ordering} onClick={()=>{setCart({});setCartError('')}}><span aria-hidden="true">⌫</span> Clear Cart</button><button className="cart-continue-button" disabled={ordering} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Continue Ordering</button><button className="cart-place-button" disabled={!itemCount||ordering} onClick={order}>{ordering?'Placing Order…':'Place Order'} <span aria-hidden="true">→</span></button>{cartError&&<p className="cart-error" role="alert">{cartError}</p>}</footer>
+    <footer className="cart-footer"><button className="cart-clear-button" disabled={!itemCount||ordering} onClick={()=>{setCart({});setOrderRequestId(null);setCartError('')}}><span aria-hidden="true">⌫</span> Clear Cart</button><button className="cart-continue-button" disabled={ordering} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Continue Ordering</button><button className="cart-place-button" disabled={!itemCount||ordering} onClick={order}>{ordering?'Placing Order…':'Place Order'} <span aria-hidden="true">→</span></button>{cartError&&<p className="cart-error" role="alert">{cartError}</p>}</footer>
    </section>
   </div>}
+  </>)}
  </main>
 }
 function DailyHistory(){
@@ -202,5 +328,5 @@ function DailyHistory(){
  </div>
 }
 
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<React.Suspense fallback={null}><HomePage/></React.Suspense>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<React.Suspense fallback={null}><HomePage/></React.Suspense>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);

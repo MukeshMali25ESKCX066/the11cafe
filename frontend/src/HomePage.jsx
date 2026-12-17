@@ -176,12 +176,8 @@ export default function HomePage() {
       <div className="eh-footer-main"><a className="eh-logo" href="#home"><img src="/images/cafe-logo.png" alt="The Elevene 11 Cafe logo"/><span>The Elevene 11 <i>Cafe</i><small>GOOD FOOD • GOOD MOOD</small></span></a><p>{ADDRESS}</p><div className="eh-footer-phones"><a href="tel:9256468048">Owner: 9256468048</a><a href="tel:7357548523">Website & Software: 7357548523</a></div></div>
       <div className="eh-footer-bottom"><span>© {new Date().getFullYear()} The Elevene 11 Cafe. All rights reserved.</span><span>Built with ♥ for good food & good mood.</span></div>
     </footer>
-    <a className="eh-whatsapp-button" href="https://wa.me/919256468048" target="_blank" rel="noopener noreferrer" aria-label="Chat with the cafe owner on WhatsApp">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M20.5 11.5a8.5 8.5 0 0 1-12.4 7.6L3 20l.9-4.9a8.5 8.5 0 1 1 16.6-3.6Z"/>
-        <path d="M8.8 8.2c.2-.5.4-.5.7-.5h.5c.2 0 .4.1.5.4l.7 1.7c.1.2.1.4 0 .6l-.5.7c-.2.2-.2.3-.1.5.1.2.6.9 1.3 1.5.9.8 1.6 1.1 1.8 1.2.2.1.4.1.5-.1l.7-.8c.2-.2.4-.2.6-.1l1.6.8c.2.1.4.2.4.4 0 .2-.1 1-.7 1.4-.5.5-1.2.6-1.7.5-.5-.1-1.2-.3-2.1-.7-1.5-.7-2.6-1.7-3.5-2.8-.9-1.1-1.4-2.1-1.5-2.9-.1-.7.1-1.4.4-1.8Z"/>
-      </svg>
-      <span>WhatsApp</span>
+    <a className="eh-whatsapp-button" href="https://wa.me/919256468048" target="_blank" rel="noopener noreferrer" aria-label="Chat with the cafe owner on WhatsApp" title="Chat with us on WhatsApp">
+      <img src="/images/whatsapp-button.png" alt=""/>
     </a>
   </main>;
 }
