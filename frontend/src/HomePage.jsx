@@ -22,6 +22,10 @@ const categoryImage = category => {
   if (name.includes("dessert") || name.includes("sweet")) return "/images/desserts.jpg";
   return "/images/food-poster.jpg";
 };
+const fallbackMenuImage = (event, category) => {
+  event.currentTarget.onerror = null;
+  event.currentTarget.src = categoryImage(category);
+};
 const categorySlug = category => String(category || "other").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "other";
 const menuPrice = price => `₹${Number(price || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 
@@ -136,7 +140,7 @@ export default function HomePage() {
       {menuLoading ? <p className="eh-menu-state" role="status">Loading menu…</p> : menuError ? <p className="eh-menu-state eh-menu-error" role="alert">Menu unavailable: {menuError}</p> : menuGroups.length ? <div className="eh-live-menu-groups">{menuGroups.map(([name, items]) => <section className="eh-live-menu-group" id={`menu-category-${categorySlug(name)}`} key={name}>
         <div className="eh-live-menu-heading"><h3>{name}</h3><span>{items.length} {items.length === 1 ? "item" : "items"}</span></div>
         <div className="eh-live-menu-grid">{items.map(item => <article className="eh-live-menu-card" key={item.id}>
-          <img src={assetUrl(item.image_url) || categoryImage(name)} alt={item.name} loading="lazy"/>
+          <img src={assetUrl(item.image_url) || categoryImage(name)} alt={item.name} loading="lazy" onError={event => fallbackMenuImage(event, name)}/>
           <div><h4>{item.name}</h4>{item.description && <p>{item.description}</p>}<strong>{menuPrice(item.price)}</strong></div>
         </article>)}</div>
       </section>)}</div> : <p className="eh-menu-state">No menu items are currently available.</p>}
@@ -149,7 +153,7 @@ export default function HomePage() {
 
     <section className="eh-section eh-popular">
       <Reveal className="eh-section-title"><p className="eh-kicker">FROM THE LIVE MENU</p><h2>On the <em>menu.</em></h2><p>Current items and prices from the cafe dashboard.</p></Reveal>
-      {menuLoading ? <p className="eh-menu-state" role="status">Loading menu items…</p> : menuError ? <p className="eh-menu-state eh-menu-error" role="alert">Menu unavailable: {menuError}</p> : menuItems.length ? <div className="eh-popular-grid">{menuItems.slice(0, 6).map((item, i) => <Reveal delay={i*.05} key={item.id}><article className="eh-food-card"><div><img src={assetUrl(item.image_url) || categoryImage(item.category)} alt={item.name} loading="lazy"/></div><h3>{item.name}</h3><b>{menuPrice(item.price)}</b></article></Reveal>)}</div> : <p className="eh-menu-state">Menu items will appear here when they are available.</p>}
+      {menuLoading ? <p className="eh-menu-state" role="status">Loading menu items…</p> : menuError ? <p className="eh-menu-state eh-menu-error" role="alert">Menu unavailable: {menuError}</p> : menuItems.length ? <div className="eh-popular-grid">{menuItems.slice(0, 6).map((item, i) => <Reveal delay={i*.05} key={item.id}><article className="eh-food-card"><div><img src={assetUrl(item.image_url) || categoryImage(item.category)} alt={item.name} loading="lazy" onError={event => fallbackMenuImage(event, item.category)}/></div><h3>{item.name}</h3><b>{menuPrice(item.price)}</b></article></Reveal>)}</div> : <p className="eh-menu-state">Menu items will appear here when they are available.</p>}
     </section>
 
     <section className="eh-gallery" id="gallery">
