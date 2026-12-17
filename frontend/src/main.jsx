@@ -9,6 +9,7 @@ import'./customer.css';
 import './qr-poster.css';
 import {generateTablePoster} from './qrPoster';
 import'./admin-pages.css';
+const HomePage=React.lazy(()=>import('./HomePage.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
 const assetUrl=url=>url?.startsWith('/uploads/')&&apiOrigin?`${apiOrigin}${url}`:url;
@@ -201,5 +202,5 @@ function DailyHistory(){
  </div>
 }
 
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<React.Suspense fallback={null}><HomePage/></React.Suspense>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);

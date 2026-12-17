@@ -1,8 +1,10 @@
 # The Elevene 11 Cafe — QR Ordering & Cafe Management System
 
-A starter full-stack implementation for the cafe's **internal system**. The public marketing homepage is intentionally not included; the app opens on the login screen. The included circular logo is in `frontend/public/logo.png`.
+A full-stack cafe website and management system. The public cafe homepage opens at `/`; staff can access the protected dashboard after signing in at `/login`. The included circular logo is in `frontend/public/logo.png`.
 
 ## Included
+- Public cafe homepage at `/` with the supplied website's imagery and animations
+- Staff dashboard stays protected; sign-in is available only at `/login`
 - Admin and Manager roles only
 - JWT-based login and protected dashboard routes
 - Table creation and QR-code generation
