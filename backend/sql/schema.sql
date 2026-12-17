@@ -1,5 +1,13 @@
+CREATE TABLE IF NOT EXISTS cafes (
+ id INT AUTO_INCREMENT PRIMARY KEY,
+ cafe_name VARCHAR(150) NOT NULL,
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+INSERT IGNORE INTO cafes(id,cafe_name) VALUES(1,'The Elevene 11 Cafe');
+
 CREATE TABLE IF NOT EXISTS users (
  id INT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL DEFAULT 1,
  name VARCHAR(120) NOT NULL,
  email VARCHAR(190) NOT NULL UNIQUE,
  password_hash VARCHAR(255) NOT NULL,
@@ -11,7 +19,9 @@ CREATE TABLE IF NOT EXISTS users (
  two_factor_method VARCHAR(32) NULL,
  two_factor_last_used_step BIGINT NULL,
  token_version INT NOT NULL DEFAULT 0,
- created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ INDEX idx_users_cafe(cafe_id),
+ CONSTRAINT fk_users_cafe FOREIGN KEY (cafe_id) REFERENCES cafes(id)
 );
 
 CREATE TABLE IF NOT EXISTS user_recovery_codes (
@@ -113,16 +123,54 @@ CREATE TABLE IF NOT EXISTS session_ordering_clients (
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL,
+ customer_name VARCHAR(150) NOT NULL,
+ mobile VARCHAR(20) NOT NULL,
+ address VARCHAR(500) NULL,
+ notes VARCHAR(1000) NULL,
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_customers_cafe_mobile(cafe_id,mobile),
+ CONSTRAINT fk_customers_cafe FOREIGN KEY (cafe_id) REFERENCES cafes(id)
+);
+
 CREATE TABLE IF NOT EXISTS orders (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  session_id BIGINT NOT NULL,
  order_number VARCHAR(40) NOT NULL UNIQUE,
+ slip_no INT UNSIGNED NOT NULL,
  client_request_id CHAR(36) NULL,
  status ENUM('NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED') NOT NULL DEFAULT 'NEW',
+ estimated_minutes SMALLINT UNSIGNED NULL,
+ accepted_at DATETIME NULL,
+ estimated_ready_at DATETIME NULL,
+ timer_paused_at DATETIME NULL,
+ total_paused_seconds INT UNSIGNED NOT NULL DEFAULT 0,
+ ready_at DATETIME NULL,
+ served_at DATETIME NULL,
+ cancel_reason VARCHAR(255) NULL,
  notes VARCHAR(500),
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_orders_session_slip_no(session_id,slip_no),
  UNIQUE KEY uq_orders_client_request_id(client_request_id),
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS order_status_history (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ order_id BIGINT NOT NULL,
+ action VARCHAR(32) NOT NULL,
+ old_status ENUM('NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED') NULL,
+ new_status ENUM('NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED') NOT NULL,
+ changed_by INT NULL,
+ actor_type ENUM('CUSTOMER','STAFF','SYSTEM') NOT NULL,
+ reason VARCHAR(255) NULL,
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ INDEX idx_order_status_history_order_created(order_id,created_at),
+ FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+ FOREIGN KEY (changed_by) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS order_items (
@@ -139,16 +187,22 @@ CREATE TABLE IF NOT EXISTS order_items (
 
 CREATE TABLE IF NOT EXISTS bills (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL DEFAULT 1,
  session_id BIGINT NOT NULL UNIQUE,
+ customer_id BIGINT NULL,
  subtotal DECIMAL(10,2) NOT NULL DEFAULT 0,
  tax_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
  discount DECIMAL(10,2) NOT NULL DEFAULT 0,
  grand_total DECIMAL(10,2) NOT NULL DEFAULT 0,
- payment_status ENUM('UNPAID','PAID') NOT NULL DEFAULT 'UNPAID',
+ payment_status ENUM('UNPAID','DUE','PARTIAL','PAID') NOT NULL DEFAULT 'UNPAID',
  payment_method ENUM('CASH','UPI','CARD','OTHER') NULL,
  paid_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+ amount_due DECIMAL(10,2) NOT NULL DEFAULT 0,
  paid_at DATETIME NULL,
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ INDEX idx_bills_cafe_customer_status(cafe_id,customer_id,payment_status),
+ CONSTRAINT fk_bills_cafe FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ CONSTRAINT fk_bills_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id)
 );
 
@@ -156,7 +210,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  session_id BIGINT NOT NULL UNIQUE,
  method ENUM('CASH','UPI') NULL,
- status ENUM('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','VERIFIED','REJECTED') NOT NULL DEFAULT 'AWAITING_METHOD',
+ status ENUM('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','VERIFIED','REJECTED','DUE') NOT NULL DEFAULT 'AWAITING_METHOD',
  reference CHAR(36) NOT NULL UNIQUE,
  requested_at DATETIME NULL,
  verified_by INT NULL,
@@ -170,17 +224,49 @@ CREATE TABLE IF NOT EXISTS payment_requests (
 
 CREATE TABLE IF NOT EXISTS payments (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
- payment_request_id BIGINT NOT NULL UNIQUE,
- session_id BIGINT NOT NULL,
- method ENUM('CASH','UPI') NOT NULL,
+ cafe_id INT NOT NULL DEFAULT 1,
+ payment_request_id BIGINT NULL UNIQUE,
+ session_id BIGINT NULL,
+ customer_id BIGINT NULL,
+ payment_type ENUM('SESSION','KHATA') NOT NULL DEFAULT 'SESSION',
+ idempotency_key CHAR(36) NULL,
+ external_reference VARCHAR(255) NULL,
+ method ENUM('CASH','UPI','CARD','OTHER') NOT NULL,
  amount DECIMAL(10,2) NOT NULL,
  reference CHAR(36) NOT NULL,
  verified_by INT NOT NULL,
  verified_at DATETIME NOT NULL,
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_payments_cafe_idempotency(cafe_id,idempotency_key),
+ CONSTRAINT fk_payments_cafe FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ CONSTRAINT fk_payments_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
  FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id),
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id),
  FOREIGN KEY (verified_by) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS customer_ledger (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL,
+ customer_id BIGINT NOT NULL,
+ entry_type ENUM('BILL','PAYMENT','ADJUSTMENT') NOT NULL,
+ bill_id BIGINT NULL,
+ order_id BIGINT NULL,
+ payment_id BIGINT NULL,
+ amount DECIMAL(10,2) NOT NULL,
+ description VARCHAR(500) NOT NULL,
+ idempotency_key CHAR(36) NULL,
+ created_by INT NULL,
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_customer_ledger_cafe_bill(cafe_id,bill_id,entry_type),
+ UNIQUE KEY uq_customer_ledger_cafe_idempotency(cafe_id,idempotency_key),
+ INDEX idx_customer_ledger_customer_created(cafe_id,customer_id,created_at,id),
+ FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ FOREIGN KEY (customer_id) REFERENCES customers(id),
+ FOREIGN KEY (bill_id) REFERENCES bills(id),
+ FOREIGN KEY (order_id) REFERENCES orders(id),
+ FOREIGN KEY (payment_id) REFERENCES payments(id),
+ FOREIGN KEY (created_by) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS payment_proofs (

@@ -2,3 +2,40 @@
 @media(max-width:850px){.billing-layout{grid-template-columns:1fr}.billing-session-list{max-height:300px;overflow:auto}}
 @media(max-width:560px){.billing-stats{grid-template-columns:1fr}.billing-tabs{width:100%}.billing-tabs button{flex:1}.billing-detail-heading{flex-direction:column}.billing-history-heading{align-items:flex-start;flex-direction:column}.billing-history-heading select{width:100%}.billing-history-row{grid-template-columns:minmax(0,1fr) auto}.billing-history-row>span{grid-column:1}.billing-history-row>strong{grid-column:2;grid-row:1/3}}
 .billing-history-orders{grid-column:1/-1;padding-top:8px;border-top:1px solid #edf2ef}.billing-history-orders summary{color:#08794f;font-size:10px;font-weight:700;cursor:pointer}.billing-history-order{display:grid;gap:3px;padding:8px 0}.billing-history-order b{color:#244b3e;font-size:10px}.billing-history-order small{color:#71847b;font-size:10px}
+.billing-khata-due{padding:8px 9px;border:1px solid #f1dfb6;border-radius:8px;background:#fff8e9;color:#875b0b!important}
+.billing-khata-due b{color:#875b0b!important}
+.billing-payment-badge.due{background:#fff3dc;color:#94620c}
+.billing-khata-button{padding:9px 12px;border:1px solid #b9dfc6;border-radius:8px;background:#e8f7ed;color:#08794f;font-size:10px;font-weight:800}
+.billing-khata-button:hover:not(:disabled){background:#d9f1e1}
+.billing-khata-overlay{position:fixed;z-index:1000;inset:0;display:grid;place-items:center;padding:18px;background:#102d2380}
+.billing-khata-modal{display:grid;gap:12px;width:min(100%,520px);max-height:90vh;overflow:auto;padding:17px;border:1px solid #e0ebe4;border-radius:16px;background:#fff;box-shadow:0 24px 80px #102d2340}
+.billing-khata-modal>header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.billing-khata-modal>header small{color:#55816a;font-size:9px;font-weight:800;letter-spacing:1px}
+.billing-khata-modal>header h2{margin:3px 0;color:#174535;font:800 18px Manrope}
+.billing-khata-modal>header>button{width:30px;height:30px;border-radius:8px;background:#f1f6f3;color:#47675a;font-size:19px}
+.billing-khata-summary{display:grid;grid-template-columns:1fr auto;gap:5px 10px;padding:11px;border:1px solid #e4eee7;border-radius:10px;background:#f7fbf8}
+.billing-khata-summary>span{color:#526f5f;font-size:10px}
+.billing-khata-summary>strong{color:#0a6843;font:800 17px Manrope}
+.billing-khata-summary>small{grid-column:1/-1;color:#788980;font-size:9px}
+.billing-khata-search{display:grid;gap:5px;color:#36594a;font-size:10px;font-weight:700}
+.billing-khata-search input,.billing-khata-create input,.billing-khata-create textarea{width:100%;padding:9px;border:1px solid #dce8e1;border-radius:8px;background:#fff;color:#254938;font-size:11px}
+.billing-khata-customer-list{display:grid;max-height:210px;overflow:auto;border:1px solid #e5ede8;border-radius:9px}
+.billing-khata-customer-list>button{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 10px;border:0;border-bottom:1px solid #edf2ef;background:#fff;text-align:left}
+.billing-khata-customer-list>button:last-of-type{border-bottom:0}
+.billing-khata-customer-list>button:hover{background:#f2faf5}
+.billing-khata-customer-list>button>span{display:grid;gap:3px}
+.billing-khata-customer-list b,.billing-khata-selected>b{color:#244b3e;font-size:11px}
+.billing-khata-customer-list small,.billing-khata-selected small{color:#75877e;font-size:10px}
+.billing-khata-customer-list strong{color:#94620c;font-size:11px}
+.billing-khata-customer-list>p{margin:0;padding:13px;color:#75877e;font-size:10px;text-align:center}
+.billing-khata-selected{display:grid;gap:4px;padding:10px;border:1px solid #cfe7d5;border-radius:9px;background:#f0f8f2}
+.billing-khata-selected>span{color:#71857b;font-size:9px}
+.billing-khata-new{justify-self:start;padding:8px 10px;border-radius:8px;background:#e8f5ec;color:#176443;font-size:10px;font-weight:800}
+.billing-khata-create{display:grid;gap:8px;padding:11px;border:1px solid #e5ede8;border-radius:10px}
+.billing-khata-create>label{display:grid;gap:4px;color:#36594a;font-size:9px;font-weight:700}
+.billing-khata-create>div{display:flex;justify-content:flex-end;gap:7px}
+.billing-khata-create>div button,.billing-khata-modal>footer button{padding:8px 10px;border-radius:8px;font-size:9px;font-weight:800}
+.billing-khata-modal>footer{display:flex;justify-content:flex-end;gap:8px;padding-top:2px}
+.billing-khata-modal>footer .secondary,.billing-khata-create>div .secondary{background:#edf4ef;color:#3e6450}
+.billing-khata-modal>footer .primary,.billing-khata-create>div .primary{background:#08764f;color:#fff}
+@media(max-width:560px){.billing-khata-overlay{padding:9px}.billing-khata-modal{padding:12px}}

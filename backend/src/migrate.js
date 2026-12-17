@@ -28,7 +28,30 @@ try {
     }
     await pool.query(statement);
   }
+  await pool.query("INSERT IGNORE INTO cafes(id,cafe_name) VALUES(1,'The Elevene 11 Cafe')");
+  const ensureColumn = async (table, name, definition) => {
+    const [[column]] = await pool.query(
+      'SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
+      [table, name]
+    );
+    if (!Number(column.count)) await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${name}\` ${definition}`);
+  };
+  const ensureForeignKey = async (table, name, definition) => {
+    const [[constraint]] = await pool.query(
+      'SELECT COUNT(*) AS count FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE() AND table_name=? AND constraint_name=?',
+      [table, name]
+    );
+    if (!Number(constraint.count)) await pool.query(`ALTER TABLE \`${table}\` ADD CONSTRAINT \`${name}\` ${definition}`);
+  };
+  const ensureIndex = async (table, name, definition) => {
+    const [[index]] = await pool.query(
+      'SELECT COUNT(*) AS count FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',
+      [table, name]
+    );
+    if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
+  };
   const userColumns = [
+    ['cafe_id', 'INT NOT NULL DEFAULT 1'],
     ['two_factor_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ['two_factor_secret_encrypted', 'TEXT NULL'],
     ['two_factor_confirmed_at', 'DATETIME NULL'],
@@ -37,14 +60,31 @@ try {
     ['token_version', 'INT NOT NULL DEFAULT 0']
   ];
   for (const [name, definition] of userColumns) {
-    const [[column]] = await pool.query(
-      'SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
-      ['users', name]
-    );
-    if (!Number(column.count)) {
-      await pool.query(`ALTER TABLE users ADD COLUMN \`${name}\` ${definition}`);
-    }
+    await ensureColumn('users', name, definition);
   }
+  await ensureForeignKey('users', 'fk_users_cafe', 'FOREIGN KEY (cafe_id) REFERENCES cafes(id)');
+  await ensureColumn('bills', 'cafe_id', 'INT NOT NULL DEFAULT 1');
+  await ensureColumn('bills', 'customer_id', 'BIGINT NULL');
+  await ensureColumn('bills', 'amount_due', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
+  await pool.query("ALTER TABLE bills MODIFY COLUMN payment_status ENUM('UNPAID','DUE','PARTIAL','PAID') NOT NULL DEFAULT 'UNPAID'");
+  await pool.query(
+    'UPDATE bills SET amount_due=GREATEST(grand_total-paid_amount,0) WHERE amount_due=0 AND payment_status IN (\'UNPAID\',\'DUE\',\'PARTIAL\')'
+  );
+  await ensureForeignKey('bills', 'fk_bills_cafe', 'FOREIGN KEY (cafe_id) REFERENCES cafes(id)');
+  await ensureForeignKey('bills', 'fk_bills_customer', 'FOREIGN KEY (customer_id) REFERENCES customers(id)');
+  await ensureColumn('payments', 'cafe_id', 'INT NOT NULL DEFAULT 1');
+  await ensureColumn('payments', 'customer_id', 'BIGINT NULL');
+  await ensureColumn('payments', 'payment_type', "ENUM('SESSION','KHATA') NOT NULL DEFAULT 'SESSION'");
+  await ensureColumn('payments', 'idempotency_key', 'CHAR(36) NULL');
+  await ensureColumn('payments', 'external_reference', 'VARCHAR(255) NULL');
+  await pool.query("ALTER TABLE payments MODIFY COLUMN payment_request_id BIGINT NULL");
+  await pool.query("ALTER TABLE payments MODIFY COLUMN session_id BIGINT NULL");
+  await pool.query("ALTER TABLE payments MODIFY COLUMN method ENUM('CASH','UPI','CARD','OTHER') NOT NULL");
+  await ensureForeignKey('payments', 'fk_payments_cafe', 'FOREIGN KEY (cafe_id) REFERENCES cafes(id)');
+  await ensureForeignKey('payments', 'fk_payments_customer', 'FOREIGN KEY (customer_id) REFERENCES customers(id)');
+  await ensureIndex('bills', 'idx_bills_cafe_customer_status', 'INDEX idx_bills_cafe_customer_status(cafe_id,customer_id,payment_status)');
+  await ensureIndex('payments', 'uq_payments_cafe_idempotency', 'UNIQUE KEY uq_payments_cafe_idempotency(cafe_id,idempotency_key)');
+  await pool.query("ALTER TABLE payment_requests MODIFY COLUMN status ENUM('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','VERIFIED','REJECTED','DUE') NOT NULL DEFAULT 'AWAITING_METHOD'");
   const [[requestIdColumn]] = await pool.query(
     'SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
     ['orders', 'client_request_id']
@@ -58,6 +98,64 @@ try {
   );
   if (!Number(requestIdIndex.count)) {
     await pool.query('ALTER TABLE orders ADD UNIQUE KEY uq_orders_client_request_id(client_request_id)');
+  }
+  const orderColumns = [
+    ['slip_no', 'INT UNSIGNED NULL'],
+    ['estimated_minutes', 'SMALLINT UNSIGNED NULL'],
+    ['accepted_at', 'DATETIME NULL'],
+    ['estimated_ready_at', 'DATETIME NULL'],
+    ['timer_paused_at', 'DATETIME NULL'],
+    ['total_paused_seconds', 'INT UNSIGNED NOT NULL DEFAULT 0'],
+    ['ready_at', 'DATETIME NULL'],
+    ['served_at', 'DATETIME NULL'],
+    ['cancel_reason', 'VARCHAR(255) NULL']
+  ];
+  for (const [name, definition] of orderColumns) {
+    const [[column]] = await pool.query(
+      'SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
+      ['orders', name]
+    );
+    if (!Number(column.count)) {
+      await pool.query(`ALTER TABLE orders ADD COLUMN \`${name}\` ${definition}`);
+    }
+  }
+  const [orders] = await pool.query('SELECT id,session_id,slip_no FROM orders ORDER BY session_id,created_at,id');
+  let currentSessionId = null;
+  let nextSlipNumber = 1;
+  let usedSlipNumbers = new Set();
+  for (const order of orders) {
+    if (order.session_id !== currentSessionId) {
+      currentSessionId = order.session_id;
+      nextSlipNumber = 1;
+      usedSlipNumbers = new Set();
+    }
+    if (order.slip_no === null) {
+      while (usedSlipNumbers.has(nextSlipNumber)) nextSlipNumber += 1;
+      await pool.query('UPDATE orders SET slip_no=? WHERE id=?', [nextSlipNumber, order.id]);
+      usedSlipNumbers.add(nextSlipNumber);
+      nextSlipNumber += 1;
+    } else {
+      const slipNumber = Number(order.slip_no);
+      usedSlipNumbers.add(slipNumber);
+      nextSlipNumber = Math.max(nextSlipNumber, slipNumber + 1);
+    }
+  }
+  const [[slipColumn]] = await pool.query(
+    'SELECT IS_NULLABLE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
+    ['orders', 'slip_no']
+  );
+  if (slipColumn.IS_NULLABLE === 'YES') {
+    await pool.query('ALTER TABLE orders MODIFY COLUMN slip_no INT UNSIGNED NOT NULL');
+  }
+  const [[slipIndex]] = await pool.query(
+    'SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) AS columns_used FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',
+    ['orders', 'uq_orders_session_slip_no']
+  );
+  if (slipIndex.columns_used && slipIndex.columns_used !== 'session_id,slip_no') {
+    throw new Error('uq_orders_session_slip_no already exists with unexpected columns');
+  }
+  if (!slipIndex.columns_used) {
+    await pool.query('ALTER TABLE orders ADD UNIQUE KEY uq_orders_session_slip_no(session_id,slip_no)');
   }
   await pool.query(
     `INSERT INTO payment_requests(session_id,status,reference,requested_at)

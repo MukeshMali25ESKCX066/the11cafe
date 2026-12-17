@@ -58,7 +58,7 @@ export async function requireAuth(req,res,next) {
   if (claims.purpose === 'two_factor') return res.status(401).json({error:'Complete authenticator verification first'});
   try {
     const [[user]] = await pool.query(
-      `SELECT u.active,u.two_factor_enabled,u.token_version,s.id session_id,
+      `SELECT u.active,u.two_factor_enabled,u.token_version,u.cafe_id,s.id session_id,
        s.token_version session_token_version,s.revoked_at,
        (s.revoked_at IS NULL AND s.expires_at>NOW()) session_valid
        FROM users u LEFT JOIN user_sessions s ON s.id=? AND s.user_id=u.id
@@ -77,7 +77,7 @@ export async function requireAuth(req,res,next) {
       'UPDATE user_sessions SET last_active_at=NOW() WHERE id=? AND user_id=? AND revoked_at IS NULL AND last_active_at<DATE_SUB(NOW(),INTERVAL 2 MINUTE)',
       [claims.jti,claims.id]
     );
-    req.user = claims;
+    req.user = {...claims,cafe_id:Number(user.cafe_id)};
     next();
   }
   catch(error) {

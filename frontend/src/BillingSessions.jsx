@@ -16,6 +16,12 @@ export default function BillingSessions({ api }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [khataOpen, setKhataOpen] = useState(false);
+  const [khataSearch, setKhataSearch] = useState('');
+  const [khataCustomers, setKhataCustomers] = useState([]);
+  const [khataCustomer, setKhataCustomer] = useState(null);
+  const [customerForm, setCustomerForm] = useState({ customer_name: '', mobile: '', address: '', notes: '' });
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
 
   async function load() {
     try {
@@ -51,6 +57,20 @@ export default function BillingSessions({ api }) {
   }, []);
 
   useEffect(() => { loadSelected(selectedId); }, [selectedId]);
+
+  useEffect(() => {
+    if (!khataOpen) return undefined;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api(`/customers?search=${encodeURIComponent(khataSearch)}&filter=ALL`);
+        if (active) setKhataCustomers(result.customers);
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      }
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [khataOpen, khataSearch, api]);
 
   useEffect(() => {
     if (!selected?.proof_id) {
@@ -114,6 +134,54 @@ export default function BillingSessions({ api }) {
     }
   }
 
+  function openKhataPicker() {
+    setKhataSearch('');
+    setKhataCustomer(null);
+    setCustomerForm({ customer_name: '', mobile: '', address: '', notes: '' });
+    setCreatingCustomer(false);
+    setKhataOpen(true);
+  }
+
+  async function createKhataCustomer(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api('/customers', { method: 'POST', body: JSON.stringify(customerForm) });
+      setKhataCustomer(result.customer);
+      setCreatingCustomer(false);
+      setKhataSearch(`${result.customer.customer_name} · ${result.customer.mobile}`);
+      setMessage(result.existing ? 'This mobile number already belongs to that customer. Existing account selected.' : 'Customer account created.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addBillToKhata() {
+    if (!selected?.bill_id || !khataCustomer) return;
+    const amount = Number(selected.grand_total) - Number(selected.paid_amount || 0);
+    if (!window.confirm(`Add ${money(amount)} due for ${khataCustomer.customer_name} to Khata? The bill will be marked DUE, not PAID.`)) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await api(`/bills/${selected.bill_id}/mark-due`, {
+        method: 'POST',
+        body: JSON.stringify({ customer_id: khataCustomer.id, confirmed: true })
+      });
+      setKhataOpen(false);
+      setMessage(`${money(amount)} added to ${khataCustomer.customer_name}'s Khata. Close the table session when ready.`);
+      await load();
+      await loadSelected(selectedId);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function verifyPayment() {
     if (window.confirm('Confirm you checked the actual cash receipt or bank/UPI credit. A screenshot alone is not proof of payment.')) {
       runAction('payments', `${selected.payment_request_id}/verify`);
@@ -127,6 +195,11 @@ export default function BillingSessions({ api }) {
 
   const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
   const canVerify = selected && ['REQUESTED', 'PROOF_UPLOADED'].includes(selected.payment_request_status);
+  const canAddToKhata = canVerify && selected.payment_status === 'UNPAID';
+  const canClosePaid = selected?.payment_request_status === 'VERIFIED' && selected.payment_status === 'PAID';
+  const canCloseKhata = ['DUE', 'PARTIAL'].includes(selected?.payment_status)
+    && selected?.payment_request_status === 'DUE' && Number(selected.customer_id) > 0;
+  const isCustomerDue = selected && ['DUE', 'PARTIAL'].includes(selected.payment_status);
   const counts = {
     occupied: sessions.filter(session => session.session_status === 'ACTIVE').length,
     billing: sessions.filter(session => session.session_status === 'PAYMENT_REQUESTED').length,
@@ -158,7 +231,7 @@ export default function BillingSessions({ api }) {
             {loading ? <p className="billing-empty">Loading sessions…</p> : sessions.length ? sessions.map(session => (
               <button type="button" className={`billing-session-card ${selectedId === session.session_id ? 'selected' : ''}`} key={session.session_id} onClick={() => setSelectedId(session.session_id)}>
                 <span className={`billing-session-mark ${session.session_status === 'PAYMENT_REQUESTED' ? 'requested' : ''}`}>▤</span>
-                <span className="billing-session-card-copy"><b>{session.table_name}</b><small>{session.order_count} orders · {session.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested' : 'Ordering open'}</small></span>
+                <span className="billing-session-card-copy"><b>{session.table_name}</b><small>{session.order_count} orders · {session.payment_status === 'DUE' || session.payment_status === 'PARTIAL' ? 'Khata due' : session.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested' : 'Ordering open'}</small></span>
                 <strong>{money(session.grand_total)}</strong>
               </button>
             )) : <p className="billing-empty">No open table sessions.</p>}
@@ -174,7 +247,7 @@ export default function BillingSessions({ api }) {
                 <div className="billing-order-list">
                   {selected.orders.map(order => (
                     <article className="billing-order" key={order.id}>
-                      <header><b>#{order.order_number}</b><span>{order.status}</span><strong>{money(order.total)}</strong></header>
+                      <header><b>Slip No. {String(order.slip_no).padStart(2, '0')}</b><span>{order.status}</span><strong>{money(order.total)}</strong></header>
                       <ul>{order.items.map((item, index) => <li key={`${order.id}-${index}`}><span>{item.quantity} × {item.item_name}</span><b>{money(item.line_total)}</b></li>)}</ul>
                     </article>
                   ))}
@@ -186,6 +259,7 @@ export default function BillingSessions({ api }) {
                   {Number(selected.discount) > 0 && <div><span>Discount</span><b>−{money(selected.discount)}</b></div>}
                   <footer><span>Total</span><strong>{money(selected.grand_total)}</strong></footer>
                   {selected.payment_status === 'PAID' && <div><span>Verified payment</span><b>{money(selected.paid_amount)} · {selected.payment_method}</b></div>}
+                  {isCustomerDue && <div className="billing-khata-due"><span>Customer Khata outstanding</span><b>{money(selected.amount_due)} · Customer #{selected.customer_id}</b></div>}
                 </div>
                 {selected.proof_id && <div className="billing-proof">
                   <h3>Customer payment proof <small>Supporting evidence only — verify the actual transaction.</small></h3>
@@ -193,7 +267,8 @@ export default function BillingSessions({ api }) {
                 </div>}
                 <div className="billing-actions">
                   {canVerify && <><button type="button" className="secondary danger" disabled={busy} onClick={rejectPayment}>Reject payment</button><button type="button" className="primary" disabled={busy} onClick={verifyPayment}>{busy ? 'Please wait…' : 'Verify payment'}</button></>}
-                  {selected.payment_request_status === 'VERIFIED' && selected.payment_status === 'PAID' && <button type="button" className="primary" disabled={busy} onClick={() => runAction('sessions', `${selected.session_id}/close`)}>{busy ? 'Closing…' : 'Close table session'}</button>}
+                  {canAddToKhata && <button type="button" className="billing-khata-button" disabled={busy} onClick={openKhataPicker}>Add unpaid bill to Khata</button>}
+                  {(canClosePaid || canCloseKhata) && <button type="button" className="primary" disabled={busy} onClick={() => runAction('sessions', `${selected.session_id}/close`)}>{busy ? 'Closing…' : canCloseKhata ? 'Close session · Khata due' : 'Close table session'}</button>}
                   <button type="button" className="text-action" onClick={() => { setView('history'); refreshHistory(String(selected.table_id)); }}>View table history</button>
                 </div>
                 {selected.requested_method === 'UPI' && selected.payment_request_status !== 'VERIFIED' && <p className="billing-manual-note">Verify the credit in the cafe's bank or UPI app. Do not treat an uploaded screenshot as confirmation.</p>}
@@ -221,6 +296,31 @@ export default function BillingSessions({ api }) {
             </article>
           )) : <p className="billing-empty">{historyTableId ? 'No history for this table yet.' : 'Select a table to view its session history.'}</p>}
         </section>
+      )}
+      {khataOpen && selected && (
+        <div className="billing-khata-overlay">
+          <section className="billing-khata-modal" role="dialog" aria-modal="true" aria-labelledby="billing-khata-title">
+            <header><div><small>TRANSFER UNPAID BILL</small><h2 id="billing-khata-title">Add to Customer Khata</h2></div><button type="button" aria-label="Close Khata customer selection" onClick={() => setKhataOpen(false)}>×</button></header>
+            <div className="billing-khata-summary"><span>{selected.table_name} · Bill #{selected.bill_id}</span><strong>{money(Number(selected.grand_total) - Number(selected.paid_amount || 0))}</strong><small>Bill status changes to DUE; this amount remains outstanding in the customer's ledger.</small></div>
+            {error && <p className="error" role="alert">{error}</p>}
+            <label className="billing-khata-search">Find existing customer<input autoFocus value={khataSearch} onChange={event => { setKhataSearch(event.target.value); setKhataCustomer(null); }} placeholder="Search by name or mobile number"/></label>
+            {!creatingCustomer && !khataCustomer && <div className="billing-khata-customer-list">
+              {khataCustomers.length ? khataCustomers.map(customer => <button type="button" key={customer.id} onClick={() => { setKhataCustomer(customer); setKhataSearch(`${customer.customer_name} · ${customer.mobile}`); }}>
+                <span><b>{customer.customer_name}</b><small>{customer.mobile}</small></span><strong>{money(customer.outstanding)}</strong>
+              </button>) : <p>No matching customer. Create a new account with name and mobile.</p>}
+            </div>}
+            {khataCustomer && <div className="billing-khata-selected"><span>Selected customer</span><b>{khataCustomer.customer_name}</b><small>{khataCustomer.mobile}</small></div>}
+            {!creatingCustomer && !khataCustomer && <button type="button" className="billing-khata-new" onClick={() => { setCreatingCustomer(true); setCustomerForm({ customer_name: '', mobile: '', address: '', notes: '' }); }}>＋ Create new customer</button>}
+            {creatingCustomer && <form className="billing-khata-create" onSubmit={createKhataCustomer}>
+              <label>Customer name *<input required maxLength={150} value={customerForm.customer_name} onChange={event => setCustomerForm({ ...customerForm, customer_name: event.target.value })}/></label>
+              <label>Mobile number *<input required inputMode="tel" maxLength={20} value={customerForm.mobile} onChange={event => setCustomerForm({ ...customerForm, mobile: event.target.value })}/></label>
+              <label>Address (optional)<input maxLength={500} value={customerForm.address} onChange={event => setCustomerForm({ ...customerForm, address: event.target.value })}/></label>
+              <label>Notes (optional)<textarea rows="2" maxLength={1000} value={customerForm.notes} onChange={event => setCustomerForm({ ...customerForm, notes: event.target.value })}/></label>
+              <div><button type="button" className="secondary" onClick={() => setCreatingCustomer(false)}>Back to search</button><button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save customer'}</button></div>
+            </form>}
+            <footer><button type="button" className="secondary" onClick={() => setKhataOpen(false)}>Cancel</button><button type="button" className="primary" disabled={!khataCustomer || busy} onClick={addBillToKhata}>{busy ? 'Please wait…' : 'Confirm due transfer'}</button></footer>
+          </section>
+        </div>
       )}
     </main>
   );

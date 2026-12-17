@@ -1,0 +1,106 @@
+.customer-management-page{display:grid;gap:14px;color:#153f34}
+.customer-management-heading{display:flex;align-items:center;justify-content:space-between;gap:15px}
+.customer-management-heading>div>small{color:#458069;font-size:10px;font-weight:800;letter-spacing:1.3px}
+.customer-management-heading h1{margin:4px 0;color:#103f32;font:800 25px Manrope}
+.customer-management-heading p{margin:0;color:#6b8278;font-size:12px}
+.customer-management-heading>.primary{padding:10px 13px;font-size:11px}
+.khata-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.khata-summary article{display:flex;align-items:center;gap:11px;min-width:0;padding:13px;border:1px solid #e2ece6;border-radius:14px;background:#fff;box-shadow:0 5px 16px #174f4308}
+.khata-summary article>span{display:grid;place-items:center;flex:0 0 39px;height:39px;border-radius:12px;background:#ddf4e8;color:#08794f;font-size:19px}
+.khata-summary article:nth-child(2)>span{background:#fff1d0;color:#bd7a00}
+.khata-summary article:nth-child(3)>span{background:#e2eeff;color:#2678d3}
+.khata-summary article:nth-child(4)>span{background:#e9e4ff;color:#6752b4}
+.khata-summary article>div{display:grid;gap:3px;min-width:0}
+.khata-summary small{color:#60786e;font-size:10px;font-weight:700}
+.khata-summary b{overflow:hidden;color:#163f30;font:800 19px Manrope;text-overflow:ellipsis;white-space:nowrap}
+.khata-message{margin:0;padding:9px 12px;font-size:12px}
+.khata-tabs{display:flex;gap:5px;border-bottom:1px solid #e3ece6}
+.khata-tabs button{padding:9px 13px;border-radius:9px 9px 0 0;background:transparent;color:#60786e;font-size:11px;font-weight:700}
+.khata-tabs button.active{background:#e8f5ec;color:#08764f}
+.khata-layout{display:grid;grid-template-columns:minmax(275px,.72fr) minmax(0,1.5fr);align-items:start;gap:12px}
+.khata-customer-list,.khata-customer-detail,.khata-report-panel{min-width:0;overflow:hidden;border:1px solid #e2ece6;border-radius:15px;background:#fff;box-shadow:0 5px 18px #174f4308}
+.khata-customer-list>header{display:grid;gap:10px;padding:13px;border-bottom:1px solid #edf2ef}
+.khata-customer-list h2,.khata-report-panel h2{display:flex;align-items:center;gap:8px;margin:0;color:#174535;font:800 15px Manrope}
+.khata-customer-list h2 span,.khata-bills>header>span,.khata-ledger>header>span{display:grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:12px;background:#e4f3e8;color:#147248;font-size:10px}
+.khata-search{display:flex;align-items:center;gap:7px;height:36px;padding:0 10px;border:1px solid #dfe9e4;border-radius:10px;background:#fff}
+.khata-search span{font-size:19px}
+.khata-search input{width:100%;border:0;outline:0;background:transparent;font-size:11px}
+.khata-filter-row{display:flex;gap:5px;overflow:auto;scrollbar-width:thin}
+.khata-filter-row button{display:flex;align-items:center;gap:5px;padding:6px 8px;border-radius:14px;background:#f1f6f3;color:#526c60;font-size:9px;white-space:nowrap}
+.khata-filter-row button.active{background:#08764f;color:#fff}
+.khata-filter-row button b{font-size:9px}
+.khata-customer-rows{display:grid;max-height:620px;overflow:auto}
+.khata-customer-row{display:flex;align-items:center;gap:9px;width:100%;padding:11px 12px;border-bottom:1px solid #edf2ef;background:#fff;text-align:left}
+.khata-customer-row:hover,.khata-customer-row.selected{background:#f2faf5}
+.khata-customer-row:last-child{border-bottom:0}
+.khata-avatar{display:grid;place-items:center;flex:0 0 35px;height:35px;border-radius:50%;background:#e0f3e7;color:#08764f;font-size:14px;font-weight:800}
+.khata-avatar.large{flex-basis:46px;height:46px;font-size:18px}
+.khata-customer-copy{display:grid;flex:1;gap:3px;min-width:0}
+.khata-customer-copy b{overflow:hidden;color:#204a38;font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.khata-customer-copy small{color:#71857b;font-size:10px}
+.khata-customer-row>strong{color:#315b47;font-size:11px;white-space:nowrap}
+.khata-customer-row>strong.khata-amount-due,.khata-amount-due{color:#a76b07}
+.khata-empty{margin:0;padding:24px 12px;color:#75877e;font-size:11px;text-align:center}
+.khata-customer-detail{display:grid;gap:13px;padding:14px}
+.khata-customer-profile{display:flex;align-items:center;gap:10px}
+.khata-customer-profile>div{flex:1;min-width:0}
+.khata-customer-profile h2{overflow:hidden;margin:0 0 3px;color:#174535;font:800 17px Manrope;text-overflow:ellipsis;white-space:nowrap}
+.khata-customer-profile p{margin:0;color:#71857b;font-size:10px}
+.khata-edit-button{padding:7px 9px;border:1px solid #dce9e1;border-radius:8px;background:#f8fbf9;color:#3d6652;font-size:9px;font-weight:700;white-space:nowrap}
+.khata-balance-card{display:grid;gap:5px;padding:14px;border:1px solid #d6eadd;border-radius:13px;background:linear-gradient(110deg,#f3fbf5,#e7f5eb)}
+.khata-balance-card small{color:#557566;font-size:10px;font-weight:700}
+.khata-balance-card strong{color:#0a6843;font:800 25px Manrope}
+.khata-balance-card>span{color:#7a8a82;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.7px}
+.khata-customer-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.khata-customer-stats article{display:grid;gap:5px;padding:10px;border:1px solid #e5ede8;border-radius:10px;background:#fbfdfb}
+.khata-customer-stats small{color:#70847a;font-size:9px}
+.khata-customer-stats b{color:#214b3a;font-size:12px}
+.khata-detail-actions{display:flex;gap:7px;flex-wrap:wrap}
+.khata-detail-actions button{padding:8px 10px;border:1px solid #dce9e1;border-radius:8px;background:#f8fbf9;color:#315b47;font-size:10px;font-weight:800}
+.khata-detail-actions button.primary{border-color:#08764f;background:#08764f;color:#fff}
+.khata-detail-actions button:disabled{opacity:.5;cursor:not-allowed}
+.khata-bills,.khata-ledger{display:grid;gap:7px}
+.khata-bills>header,.khata-ledger>header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.khata-bills h3,.khata-ledger h3{margin:0;color:#234b39;font:800 13px Manrope}
+.khata-bills>article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 9px;padding:9px;border:1px solid #e5ede8;border-radius:9px}
+.khata-bills>article>div{display:grid;gap:3px;min-width:0}
+.khata-bills>article>div>b{color:#294f3d;font-size:10px}
+.khata-bills>article>div>small{color:#7a8a82;font-size:9px;line-height:1.4}
+.khata-bills>article>strong{grid-column:2;color:#234b39;font-size:10px}
+.khata-status{justify-self:end;padding:4px 7px;border-radius:12px;background:#fff3dc;color:#94620c;font-size:8px;font-weight:800}
+.khata-status.partial{background:#eaf2ff;color:#2e65a1}
+.khata-status.paid{background:#e8f7ed;color:#08794f}
+.khata-ledger{min-width:0}
+.khata-report-panel{padding:13px}
+.khata-report-panel>header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.khata-report-panel>header p{margin:4px 0 0;color:#75877e;font-size:10px}
+.khata-report-panel>header button,.khata-table td>button{padding:7px 9px;border-radius:8px;background:#e8f5ec;color:#176443;font-size:9px;font-weight:800}
+.khata-table-wrap{width:100%;overflow:auto}
+.khata-table{width:100%;border-collapse:collapse;text-align:left;font-size:10px}
+.khata-table th{padding:9px;border-bottom:1px solid #e8efea;background:#f7faf8;color:#71857b;font-size:8px;text-transform:uppercase;white-space:nowrap}
+.khata-table td{padding:9px;border-bottom:1px solid #edf2ef;color:#536c60;vertical-align:top}
+.khata-table tr:last-child td{border-bottom:0}
+.khata-table td b{display:block;color:#264e3b;font-size:10px}
+.khata-table td small{display:block;margin-top:3px;color:#75877e;font-size:9px;line-height:1.4}
+.khata-table .numeric{text-align:right;white-space:nowrap}
+.khata-table td.numeric{font-weight:700}
+.khata-modal-overlay{position:fixed;z-index:1000;inset:0;display:grid;place-items:center;padding:18px;background:#102d2380}
+.khata-modal{display:grid;gap:11px;width:min(100%,460px);max-height:min(90vh,760px);overflow:auto;padding:17px;border:1px solid #e0ebe4;border-radius:16px;background:#fff;box-shadow:0 24px 80px #102d2340}
+.khata-modal>header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.khata-modal>header small{color:#55816a;font-size:9px;font-weight:800;letter-spacing:1px}
+.khata-modal>header h2{margin:3px 0;color:#174535;font:800 18px Manrope}
+.khata-modal>header>button{width:30px;height:30px;border-radius:8px;background:#f1f6f3;color:#47675a;font-size:19px}
+.khata-modal>label{display:grid;gap:5px;color:#36594a;font-size:10px;font-weight:700}
+.khata-modal input:not([type=checkbox]),.khata-modal select,.khata-modal textarea{width:100%;padding:9px;border:1px solid #dce8e1;border-radius:8px;background:#fff;color:#254938;font-size:11px}
+.khata-payment-balance{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border-radius:9px;background:#f0f8f2;color:#527360;font-size:10px}
+.khata-payment-balance strong{color:#0a6843;font:800 15px Manrope}
+.khata-payment-balance.remaining{background:#f8faf8}
+.khata-confirm-payment{display:flex!important;align-items:flex-start;gap:8px!important;color:#697c72!important;font-size:9px!important;line-height:1.45}
+.khata-confirm-payment input{flex:0 0 auto;margin:2px 0 0;accent-color:#08764f}
+.khata-modal>footer{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
+.khata-modal>footer button{padding:9px 12px;border-radius:8px;font-size:10px;font-weight:800}
+.khata-modal>footer .secondary{background:#edf4ef;color:#3e6450}
+.khata-modal>footer .primary{background:#08764f;color:#fff}
+.khata-modal>footer button:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:950px){.khata-layout{grid-template-columns:1fr}.khata-customer-rows{max-height:340px}.khata-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.customer-management-heading{align-items:flex-start;flex-direction:column}.customer-management-heading h1{font-size:21px}.khata-summary{gap:6px}.khata-summary article{gap:7px;padding:9px}.khata-summary article>span{flex-basis:31px;height:31px;font-size:15px}.khata-summary b{font-size:14px}.khata-summary small{font-size:8px}.khata-tabs{overflow:auto}.khata-tabs button{padding:9px 10px;font-size:10px;white-space:nowrap}.khata-customer-detail{padding:10px}.khata-customer-stats{gap:5px}.khata-customer-stats article{padding:7px}.khata-customer-stats small{font-size:8px}.khata-customer-stats b{font-size:10px}.khata-report-panel{padding:9px}.khata-report-panel>header{align-items:flex-start}.khata-table{min-width:620px}}

@@ -278,3 +278,56 @@
  body.bill-print-thermal .customer-invoice-review{padding:5px 7px;font-size:8px}
  .customer-invoice-review{color:#173d32}
 }
+
+.customer-tracking-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:8px 0 14px;padding:20px 24px;border:1px solid #dcebe2;border-radius:18px;background:linear-gradient(112deg,#fff,#eaf6ed);box-shadow:0 10px 24px #174f4309}
+.customer-tracking-heading small{color:#458069;font-size:10px;font-weight:800;letter-spacing:1.5px}
+.customer-tracking-heading h1{margin:5px 0;color:#103f32;font:800 25px Manrope}
+.customer-tracking-heading p{margin:0;color:#6b8278;font-size:12px;line-height:1.5}
+.customer-tracking-back,.customer-history-track{padding:9px 12px;border:1px solid #d7e8dd;border-radius:10px;background:#fff;color:#15553d;font-size:11px;font-weight:800;white-space:nowrap}
+.customer-tracking-card{display:grid;gap:15px;padding:18px;border:1px solid #dcebe2;border-radius:18px;background:#fff;box-shadow:0 8px 22px #174f4309}
+.customer-tracking-main{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:center;gap:20px}
+.customer-tracking-clock{display:grid;place-items:center;min-height:220px}
+.circular-order-clock{position:relative;width:min(210px,100%);aspect-ratio:1}
+.circular-order-clock svg{display:block;width:100%;height:100%;overflow:visible}
+.order-clock-track,.order-clock-progress{fill:none;stroke-width:7}
+.order-clock-track{stroke:#e6efe9}
+.order-clock-progress{transform:rotate(-90deg);transform-origin:50% 50%;stroke:#138257;stroke-linecap:round;transition:stroke-dashoffset .6s ease}
+.order-clock-face{fill:#fbfdfb;stroke:#e7eee9;stroke-width:1}
+.order-clock-ticks{stroke:#9cb4a5;stroke-width:2;stroke-linecap:round}
+.order-clock-hand{stroke:#155a40;stroke-width:3;stroke-linecap:round;transition:transform .5s ease}
+.order-clock-center{fill:#155a40}
+.circular-order-clock.paused .order-clock-progress{stroke:#d69b24}
+.order-clock-reading{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;gap:2px;pointer-events:none}
+.order-clock-reading strong{color:#174a36;font:800 31px Manrope;font-variant-numeric:tabular-nums}
+.order-clock-reading small{color:#789084;font-size:9px;font-weight:800;letter-spacing:1.1px}
+.circular-clock-waiting{display:grid;justify-items:center;gap:7px;max-width:210px;padding:25px;border:1px dashed #cbded2;border-radius:50%;aspect-ratio:1;background:#f8fcf9;color:#3e7259;text-align:center}
+.circular-clock-waiting>span{font-size:28px}
+.circular-clock-waiting b{font-size:12px}
+.circular-clock-waiting small{color:#71877b;font-size:10px;line-height:1.45}
+.customer-tracking-info{display:grid;gap:9px}
+.customer-tracking-status{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.customer-tracking-status>span{color:#75877e;font-size:10px;font-weight:700}
+.customer-tracking-status .order-status{font-size:10px}
+.customer-tracking-info h2{margin:0;color:#174535;font:800 20px Manrope}
+.customer-tracking-info>p{margin:0;color:#71857b;font-size:12px;line-height:1.5}
+.customer-tracking-delay,.customer-tracking-served{padding:10px 12px;border-radius:10px;background:#fff4dc;color:#8f620e;font-size:11px;font-weight:700;line-height:1.5}
+.customer-tracking-served{background:#e8f7ed;color:#08794f}
+.customer-tracking-progress{height:8px;overflow:hidden;border-radius:10px;background:#e8f0eb}
+.customer-tracking-progress span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#69bd82,#08794f);transition:width .5s ease}
+.customer-tracking-items{display:grid;gap:8px;padding-top:12px;border-top:1px solid #e8efea}
+.customer-tracking-items h3{margin:0;color:#315b47;font:800 13px Manrope}
+.customer-tracking-items>div{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#516c5e;font-size:12px}
+.customer-tracking-items>div strong{color:#234b39}
+.customer-tracking-loading{padding:22px;border:1px solid #e2ece6;border-radius:12px;background:#fff;color:#71857b;text-align:center}
+.customer-history-track{margin-top:10px;padding:7px 10px;background:#eef8f1}
+.customer-history-track:disabled{background:#f3f6f4;color:#85968d}
+
+@media(max-width:650px){
+ .customer-tracking-heading{align-items:flex-start;padding:15px;flex-direction:column}
+ .customer-tracking-heading h1{font-size:21px}
+ .customer-tracking-main{grid-template-columns:1fr;gap:9px}
+ .customer-tracking-clock{min-height:185px}
+ .circular-order-clock{width:180px}
+ .customer-tracking-info h2{font-size:17px}
+ .customer-tracking-card{padding:13px}
+}

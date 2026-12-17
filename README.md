@@ -1,37 +1,24 @@
 # The Elevene 11 Cafe — QR Ordering & Cafe Management System
 
-A full-stack cafe website and management system. The public cafe homepage opens at `/`; staff can access the protected dashboard after signing in at `/login`. The included circular logo is in `frontend/public/logo.png`.
+A full-stack cafe website and management system. The public cafe homepage opens at `/`; staff can access the protected dashboard after signing in at `/login`.
 
 ## Included
-- Public cafe homepage at `/` with the supplied website's imagery, animations and live dashboard-synced menu
-- Floating WhatsApp contact button for the cafe owner
-- Staff dashboard stays protected; sign-in is available only at `/login`
-- Admin and Manager roles only
-- JWT-based login, protected dashboard routes, and optional authenticator-app two-factor authentication
-- Single-use recovery codes are stored as hashes; authenticator secrets are encrypted at rest
-- Table creation and QR-code generation
-- Admins and managers can download branded table QR posters
-- Table QR opens a customer menu
-- Customer menu displays image cards grouped by category
-- Menu management with image uploads, editable categories and item stock controls
-- One active customer session per table
-- Customers can place multiple orders during that active session
-- Every new order is added to the same running bill/session
-- Customers can review previous orders from their active table session
-- Admins and managers can view saved order and payment details by date
-- Customers who have ordered can request the final bill from the QR menu
-- Final bill requests lock ordering; the current session bill applies the configured GST rate
-- Customer can choose cash or a configured dynamic UPI link/QR and optionally upload a payment screenshot
-- Admin/Manager verifies payment manually before closing the session
-- Closed-session orders and bills are available to staff history, not to the old customer session
-- Kitchen/order status workflow
-- Seafoam/white visual theme
+- QR-based ordering, cart, active table sessions and combined session bills
+- Sequential session-scoped Slip Nos. and independent kitchen orders
+- Customer order tracking with server-timed preparation estimates and circular clock
+- Kitchen accept, estimate, pause/resume, Ready and Served controls
+- Customer cart reopens after a slip is served; the table session remains active
+- Live Billing with payment verification and controlled session closing
+- Customer Khata with customer records, due bills, payment collection and ledger history
+- Admin/Manager dashboard, menu management, table QR creation and sales reports
+- Optional authenticator-app two-factor authentication with encrypted secrets
+- Google Review link configuration and customer payment flows
 
 ## Stack
 - Frontend: React + Vite
 - Backend: Node.js + Express
 - Database: MySQL 8+
-- Realtime-ready API structure (polling refresh in this starter; Socket.IO can be added next)
+- Live updates: Socket.IO with polling fallback
 
 ## Requirements
 - Node.js 20+
@@ -40,7 +27,7 @@ A full-stack cafe website and management system. The public cafe homepage opens 
 ## Setup
 
 ### 1. Database
-Create the `elevene11_cafe` database, then import the schema into it:
+Create the `elevene11_cafe` database, then import the schema:
 
 ```bash
 mysql -u root -p -e "CREATE DATABASE elevene11_cafe CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
@@ -51,92 +38,80 @@ mysql -u root -p elevene11_cafe < backend/sql/schema.sql
 ```bash
 cd backend
 cp .env.example .env
-# Set DB credentials, JWT_SECRET, TOTP_ENCRYPTION_KEY and (for UPI) UPI_VPA in .env
-# Generate TOTP_ENCRYPTION_KEY with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+# Set database credentials, JWT_SECRET, TOTP_ENCRYPTION_KEY and (for UPI) UPI_VPA.
 npm install
 npm run migrate
 npm run seed
 npm run dev
 ```
 
-Default seed accounts (change immediately after first login):
-- Admin: `admin@elevene11.cafe` / `Admin@12345`
-- Manager: `manager@elevene11.cafe` / `Manager@12345`
-
-Backend runs at `http://localhost:5000`.
-Menu item photos are stored in `backend/uploads/` and are limited to 5 MB per image.
-Payment proof images are stored outside the public uploads directory and are limited to 5 MB.
-Set `UPI_VPA` to the cafe's merchant VPA to enable UPI; without it, customers can choose cash only.
-Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
+Backend runs at `http://localhost:5000`. Change the default seeded passwords immediately after first login. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
 
 ### 3. Frontend
-In another terminal:
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:5173`.
 
-Vite proxies `/api` requests to the backend.
+Open `http://localhost:5173`. Vite proxies `/api` and `/socket.io` to the backend.
+
+## Customer Khata
+
+Admin and Manager staff can open **Customer Khata** in the dashboard to search customers, view outstanding due, inspect bills and transactions, and collect partial or full payments. Customer names and mobile numbers are required; normalized mobile numbers are unique within each cafe. Customer and ledger data is scoped using the authenticated staff account's cafe ID.
+
+From **Live Billing**, select **Add unpaid bill to Khata**, find or create the customer, then confirm the transfer. The bill becomes **DUE** (or **PARTIAL** if any amount was already received), the customer ledger receives an immutable debit, and the payment request is marked as due. The bill is not marked paid. Staff can then close that table session without clearing the customer debt.
+
+When receiving a Khata payment, enter the amount and payment mode. Cash receipt or UPI/card/other payment must be verified before confirmation; a screenshot alone is not proof. Partial payments are allocated oldest-due-bill first, and the server rejects payments above the current balance. The ledger debit/credit totals are the source of truth for customer outstanding balances.
+
+For an existing database, run `npm run migrate` from `backend` before starting the updated API. The migration adds the customer and ledger tables and extends payment/bill statuses while preserving existing bills and transactions.
+
+## Order tracking and billing
+
+1. Login as Admin or Manager, create a table and generate its permanent QR.
+2. Scan the QR and place an order. Each order receives its own Slip No. and opens the tracking page.
+3. Kitchen staff accept the order and set the preparation estimate. They can pause/resume the timer, adjust ETA and explicitly mark the order Ready and Served.
+4. Countdown expiry only displays an estimate warning; it never automatically marks an order Ready or Served. Serving one slip does not close the active table session.
+5. After a slip is served, the customer can place another order in the same session and still track other active slips under **My Orders**.
+6. Request the final bill to lock ordering. The customer sees one itemized bill for the table session, with individual slips.
+7. Verify cash or actual bank/UPI credit in **Live Billing**. A payment screenshot is supporting evidence only.
+8. A fully paid session or bill transferred to Khata can be closed by staff. Closing the session does not remove a Khata balance.
+
+Customers can use **Download Bill (PDF)** and choose Save as PDF in the print dialog, or use **Print 80mm Slip** for a thermal printer.
 
 ## Deploy frontend to Vercel and API to Render
 
 The repository includes `frontend/vercel.json` for the Vite single-page app and `render.yaml` for the Express API.
 
-1. Create a hosted MySQL database and import `backend/sql/schema.sql` into the database you created. The schema file intentionally does not create or select a database.
-2. In Render, create a Blueprint from this repository. Set `DATABASE_URL` to the hosted MySQL connection string. When using TLS, set `DB_SSL=true` and provide the database provider's CA certificate as a Render Secret File at `/etc/secrets/ca.pem` (the configured `DB_SSL_CA_PATH`). The API verifies the server certificate; it will not start if SSL is enabled without a CA certificate. Configure a persistent, private `TOTP_ENCRYPTION_KEY` in the Render API environment; it must be 32 bytes (64-character hex or standard base64), and must not be set only in Vercel. Keep any existing key unchanged so stored authenticator secrets remain readable. `JWT_SECRET` is generated by Render.
-3. In Vercel, import the same repository and set the project **Root Directory** to `frontend`.
-4. Set the Vercel environment variable `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`, then deploy.
-5. Set the Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to the Vercel production origin, for example `https://your-cafe.vercel.app`. `FRONTEND_URL` accepts comma-separated origins if you also need Vercel preview URLs.
-6. Run `npm run seed` in the backend directory once to create the initial admin and manager accounts.
+1. Create a hosted MySQL database and import `backend/sql/schema.sql`.
+2. Configure `DATABASE_URL` in Render. For TLS, set `DB_SSL=true` and provide the database provider CA certificate via `DB_SSL_CA_PATH`. Set a persistent, private `TOTP_ENCRYPTION_KEY` in the API environment; `JWT_SECRET` is generated by Render.
+3. In Vercel, set the project Root Directory to `frontend`.
+4. Set `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
+5. Set Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to your Vercel production origin.
+6. Run `npm run migrate` and `npm run seed` in the backend once for the deployed database.
 
-Menu photos are stored on the API service filesystem. Render's ephemeral filesystem can lose uploaded photos after a restart or redeploy; use persistent storage or object storage before relying on uploads in production.
+Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 
 ## Google Review
 
-Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. For cash, the ordering customer's device opens the link in a separate tab after the cash request is accepted; for UPI, it opens after the customer submits payment proof. If no UPI proof is submitted, it opens after staff verifies payment. The customer stays on the invoice screen, which also shows a review link on the paid bill. Automatic opening is attempted once per table session and only when a review link is configured; browser popup settings may require using the invoice link instead.
+Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. The customer invoice also shows a review link when applicable. Automatic opening is subject to browser popup settings.
 
 ## Authenticator app security
 
-Admin and Manager accounts can enable 2FA from **Dashboard → Security**. Setup is completed only after a valid authenticator code is verified. Once enabled, password login returns a short-lived challenge and the dashboard session is issued only after a valid TOTP or unused recovery code. Disabling 2FA and regenerating recovery codes require the current password and a valid authenticator or recovery code. Recovery codes are shown once and stored only as hashes; the TOTP secret is encrypted using `TOTP_ENCRYPTION_KEY`.
-
-For an existing database, run `npm run migrate` from `backend` before starting the updated API. In production, configure `TOTP_ENCRYPTION_KEY` in the API host's environment (Render), not in Vercel. It must decode to exactly 32 bytes and may be 64-character hex or standard base64. Keep it persistent and private; do not commit or change it without a secret-key migration plan, because changing it makes existing authenticator secrets unreadable.
-
-## Customer QR testing
-1. Login as Admin or Manager.
-2. Open **Tables** and create a table.
-3. Click **Generate QR** and print/download the QR.
-4. Scan the QR using a phone on the same network.
-5. For phone testing, set `VITE_PUBLIC_BASE_URL` to the computer's LAN URL in `frontend/.env`, and configure backend CORS if needed.
-6. Place one or more orders. Scan again from another phone to join the same active table session.
-7. Request the final bill; ordering is then locked and the customer sees one itemized UNPAID invoice for the whole table session. Each non-cancelled order has its own sequential Slip No. (01, 02, 03, …).
-8. The customer can choose cash or UPI, use **Download Bill (PDF)** and choose **Save as PDF** in the browser print dialog, or use **Print 80mm Slip** for a thermal printer. For UPI, set `UPI_VPA` so the customer sees a dynamic QR/app link.
-9. In **Live Billing**, staff verify the actual cash receipt or bank/UPI credit. The invoice updates to PAID and can be downloaded again.
-10. Staff close the verified session from **Live Billing**; the table becomes available for the next customer.
-11. Scan the permanent table QR again; it starts a fresh session. Previous order history remains staff-only.
+Admin and Manager accounts can enable 2FA from **Dashboard → Security**. Recovery codes are shown once and stored only as hashes; authenticator secrets are encrypted using `TOTP_ENCRYPTION_KEY`. On existing databases, run the migration before starting the updated API. Keep the key stable and private.
 
 ## Important notes before real cafe deployment
+
 This is a functional starter/MVP, not a fully audited production POS. Before live commercial use:
 - Change seeded passwords and set a long random JWT secret.
 - Serve over HTTPS and configure a real domain.
 - Configure tax rules and invoice numbering with your accountant.
-- Configure the merchant `UPI_VPA` and verify UPI credits in the bank/merchant app. This implementation does not use a payment gateway or automatic settlement webhook.
+- Configure the merchant `UPI_VPA`; this implementation does not use a payment gateway or automatic settlement webhook.
 - Payment screenshots are supporting evidence only; never treat an upload as proof of payment.
-- Add printer integration, payment audit logs, backups, rate limits and Socket.IO push notifications.
-- QR codes are table identifiers. The backend only permits ordering while that table has an active session.
-- Use a unique customer/session PIN or staff-assisted session start if you do not want anyone nearby joining an active table.
+- Add printer integration, payment audit logs and backups.
+- QR codes identify tables. The backend only permits ordering while that table has an active session.
 
 ## Project structure
-- `backend/` API, authentication, MySQL schema and seed script
-- `frontend/` manager/admin dashboard and customer QR menu
+- `backend/` API, authentication, MySQL schema, migrations and seed script
+- `frontend/` customer QR menu and manager/admin dashboard
 - `docs/` workflow and deployment notes
-
-
-### Customer repeat-order option
-After a cash request is accepted or UPI proof is submitted, the configured Google Review link opens in a separate tab where browser settings permit. If no UPI proof is submitted, the link is offered after staff verifies payment. The customer remains on the invoice to see PAID status and download the bill. After the manager closes the paid table session, the customer's page also shows the Google Review button and an **Order Again / Visit Again** option. If the customer is still at the cafe and taps it, the same permanent table QR page reloads and starts a fresh table session, allowing a new order. The previous bill/session remains closed.
-
-### Customer-specific Google Review trigger
-The automatic review prompt is limited to the browser/device that placed at least one order in that table session. Each browser tab keeps a private session device token; the backend registers it only when an order is successfully placed. For cash, the browser must remain open until the cash request succeeds; for UPI, it must remain open until payment proof is submitted, or until staff verifies payment if no proof was uploaded. Other phones that only scanned the QR will not receive the prompt.
-
-If upgrading an existing database, run the updated `backend/sql/schema.sql` once so the `session_ordering_clients` table is created. `CREATE TABLE IF NOT EXISTS` makes this safe for existing data.

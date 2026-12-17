@@ -1,15 +1,20 @@
 import express from 'express';
+import {createServer} from 'node:http';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import QRCode from 'qrcode';
 import multer from 'multer';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import rateLimit from 'express-rate-limit';
+import {Server as SocketServer} from 'socket.io';
 import { pool } from './db.js';
+import {computeOrderProgress, getProgressMilestones} from './order-tracking.js';
+import {allocateCustomerPayment, normalizeMobile} from './customer-ledger.js';
 import {
  createSessionToken, signChallengeToken, verifyChallengeToken, requestDevice,
  requireAuth, allowRoles
@@ -20,10 +25,80 @@ import {
 } from './totp.js';
 dotenv.config();
 const app = express();
+const httpServer=createServer(app);
 const allowedOrigins = new Set((process.env.FRONTEND_URL || 'http://localhost:5173,http://localhost:5174').split(',').map(origin=>origin.trim()).filter(Boolean));
 if(process.env.NODE_ENV!=='production'){
  for(const origin of ['http://localhost:5173','http://localhost:5174','http://127.0.0.1:5173','http://127.0.0.1:5174'])allowedOrigins.add(origin);
 }
+const io=new SocketServer(httpServer,{cors:{origin:(origin,callback)=>{
+ if(!origin||allowedOrigins.has(origin))return callback(null,true);
+ callback(new Error('Origin is not allowed by CORS'));
+}}});
+const orderProgressMilestones=getProgressMilestones();
+io.use(async(socket,next)=>{
+ const token=String(socket.handshake.auth?.token||'');
+ if(!token)return next();
+ let claims;
+ try{claims=jwt.verify(token,process.env.JWT_SECRET)}
+ catch{return next(new Error('Session expired. Please login again.'))}
+ if(claims.purpose==='two_factor')return next(new Error('Complete authenticator verification first'));
+ try{
+  const [[user]]=await pool.query(
+   `SELECT u.active,u.two_factor_enabled,u.token_version,u.cafe_id,s.id session_id,
+    s.token_version session_token_version,s.revoked_at,
+    (s.revoked_at IS NULL AND s.expires_at>NOW()) session_valid
+    FROM users u LEFT JOIN user_sessions s ON s.id=? AND s.user_id=u.id WHERE u.id=?`,
+   [claims.jti,claims.id]
+  );
+  if(!claims.jti||!user||!user.session_id||!Number(user.active)||!Number(user.session_valid)
+      ||Number(user.token_version)!==Number(claims.token_version||0)
+      ||Number(user.session_token_version)!==Number(claims.token_version||0)
+      ||(Number(user.two_factor_enabled)&&claims.auth_level!=='authenticator')){
+   return next(new Error('Session expired. Please login again.'));
+  }
+  socket.data.user={...claims,cafe_id:Number(user.cafe_id)};
+  next();
+ }catch(error){
+  console.error('Socket session verification failed:',error);
+  next(new Error('Could not verify your session'));
+ }
+});
+io.on('connection',socket=>{
+ socket.on('staff:subscribe',acknowledge=>{
+  if(!['ADMIN','MANAGER'].includes(socket.data.user?.role)){
+   if(typeof acknowledge==='function')acknowledge({error:'Staff sign-in required'});
+   return;
+  }
+  socket.join('kitchen');
+  if(typeof acknowledge==='function')acknowledge({ok:true});
+ });
+ socket.on('customer:subscribe',async(payload,acknowledge)=>{
+  const acknowledgeIfPossible=typeof acknowledge==='function'?acknowledge:()=>{};
+  const sessionCode=String(payload?.session_code||'');
+  const clientToken=String(payload?.client_token||'');
+  if(!/^[0-9a-f-]{36}$/i.test(sessionCode)||!/^[0-9a-f-]{36}$/i.test(clientToken)){
+   acknowledgeIfPossible({error:'A valid customer session is required'});
+   return;
+  }
+  try{
+   const [[session]]=await pool.query(
+    `SELECT s.id,s.status,
+     EXISTS(SELECT 1 FROM session_ordering_clients c WHERE c.session_id=s.id AND c.client_token=?) registered
+     FROM customer_sessions s WHERE s.session_code=?`,
+    [clientToken,sessionCode]
+   );
+   if(!session||(session.status==='CLOSED'&&!Number(session.registered))){
+    acknowledgeIfPossible({error:'Customer session is not available'});
+    return;
+   }
+   socket.join(`customer-session:${session.id}`);
+   acknowledgeIfPossible({ok:true});
+  }catch(error){
+   console.error('Customer socket subscription failed:',error);
+   acknowledgeIfPossible({error:'Could not subscribe to order updates'});
+  }
+ });
+});
 app.use(cors({origin:(origin,callback)=>{
  if(!origin||allowedOrigins.has(origin))return callback(null,true);
  callback(new Error('Origin is not allowed by CORS'));
@@ -64,8 +139,18 @@ function parsePaymentProof(req,res,next){
 app.use('/api/auth/login', rateLimit({windowMs:15*60*1000,limit:20}));
 const admin = [requireAuth,allowRoles('ADMIN')];
 const staff = [requireAuth,allowRoles('ADMIN','MANAGER')];
+const khataStaff = [...staff,(req,res,next)=>{
+ const cafeId=Number(req.user?.cafe_id);
+ if(!Number.isSafeInteger(cafeId)||cafeId<1)return res.status(403).json({error:'Cafe access is not configured for this account'});
+ next();
+}];
 const money = n => Math.round(Number(n)*100)/100;
+const customerCafeId = user => Number(user?.cafe_id);
 const validUpiVpa = value => /^[A-Za-z0-9._-]{2,128}@[A-Za-z0-9.-]{2,64}$/.test(String(value||'').trim());
+function publishOrderEvent(event,sessionId,payload){
+ io.to('kitchen').emit(event,payload);
+ io.to(`customer-session:${sessionId}`).emit(event,payload);
+}
 const twoFactorLimiter = rateLimit({
  windowMs:15*60*1000,
  limit:10,
@@ -98,7 +183,10 @@ async function prepareFinalBill(connection,sessionId){
  const gstRate=await configuredGstRate(connection);
  const subtotal=Number(bill.subtotal),discount=Number(bill.discount||0);
  const tax=money(subtotal*gstRate/100),total=money(Math.max(0,subtotal+tax-discount));
- await connection.query('UPDATE bills SET tax_amount=?,grand_total=? WHERE session_id=?',[tax,total,sessionId]);
+ await connection.query(
+  'UPDATE bills SET tax_amount=?,grand_total=?,amount_due=GREATEST(?-paid_amount,0) WHERE session_id=?',
+  [tax,total,total,sessionId]
+ );
  return {...bill,subtotal,tax_amount:tax,discount,grand_total:total};
 }
 
@@ -171,6 +259,47 @@ app.get('/api/health',async(_,res)=>{
  }catch(error){
   console.error('Database health check failed:',error);
   res.status(503).json({ok:false,error:'Database unavailable'});
+ }
+});
+
+app.patch('/api/customers/:id',...khataStaff,async(req,res)=>{
+ const customerId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Invalid customer ID'});
+ const updates=[],values=[];
+ if(Object.prototype.hasOwnProperty.call(req.body,'customer_name')){
+  const name=String(req.body.customer_name||'').trim();
+  if(!name||name.length>150)return res.status(400).json({error:'Customer name is required and must be under 150 characters'});
+  updates.push('customer_name=?');values.push(name);
+ }
+ if(Object.prototype.hasOwnProperty.call(req.body,'mobile')){
+  const mobile=normalizeMobile(req.body.mobile);
+  if(!mobile)return res.status(400).json({error:'Enter a valid mobile number'});
+  updates.push('mobile=?');values.push(mobile);
+ }
+ for(const field of ['address','notes']){
+  if(Object.prototype.hasOwnProperty.call(req.body,field)){
+   const value=String(req.body[field]||'').trim(),limit=field==='address'?500:1000;
+   if(value.length>limit)return res.status(400).json({error:`Customer ${field} exceeds the allowed length`});
+   updates.push(`${field}=?`);values.push(value||null);
+  }
+ }
+ if(!updates.length)return res.status(400).json({error:'No customer changes were provided'});
+ try{
+  values.push(customerId,cafeId);
+  const [result]=await pool.query(`UPDATE customers SET ${updates.join(',')} WHERE id=? AND cafe_id=?`,values);
+  if(!Number(result.affectedRows)){
+   const [[existing]]=await pool.query('SELECT id FROM customers WHERE id=? AND cafe_id=?',[customerId,cafeId]);
+   if(!existing)return res.status(404).json({error:'Customer not found'});
+  }
+  const [[customer]]=await pool.query(
+   `SELECT id,customer_name,mobile,address,notes,created_at,updated_at
+    FROM customers WHERE id=? AND cafe_id=?`,
+   [customerId,cafeId]
+  );
+  res.json({customer});
+ }catch(error){
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'A customer with this mobile number already exists'});
+  console.error('Customer update failed:',error);res.status(500).json({error:'Could not update customer'});
  }
 });
 
@@ -611,7 +740,7 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
   if(!ss.length)throw new Error('This customer session is closed');
   const session=ss[0];
   const [[existingOrder]]=await conn.query(
-   'SELECT id,order_number FROM orders WHERE session_id=? AND client_request_id=?',
+   'SELECT id,order_number,slip_no FROM orders WHERE session_id=? AND client_request_id=?',
    [session.id,client_request_id]
   );
   if(existingOrder){
@@ -625,7 +754,7 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
     [existingOrder.id]
    );
    await conn.commit();
-   return res.json({order_id:existingOrder.id,order_number:existingOrder.order_number,total:total.total,duplicate:true});
+   return res.json({order_id:existingOrder.id,order_number:existingOrder.order_number,slip_no:existingOrder.slip_no,total:total.total,duplicate:true});
   }
   if(session.status==='PAYMENT_REQUESTED')throw new Error('Ordering is locked because the final bill has been requested');
   if(session.status!=='ACTIVE')throw new Error('This customer session is closed');
@@ -633,15 +762,21 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
   await conn.query('INSERT IGNORE INTO session_ordering_clients(session_id,client_token) VALUES(?,?)',[session.id,client_token]);
   const [menu]=await conn.query(`SELECT id,name,price FROM menu_items WHERE available=1 AND id IN (${ids.map(()=>'?').join(',')})`,ids);
   if(menu.length!==ids.length)throw new Error('One or more items are unavailable');
+  const [[slip]]=await conn.query('SELECT COALESCE(MAX(slip_no),0)+1 slip_no FROM orders WHERE session_id=?',[session.id]);
   const orderNo=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const [o]=await conn.query(
-   'INSERT INTO orders(session_id,order_number,client_request_id,notes) VALUES(?,?,?,?)',
-   [session.id,orderNo,client_request_id,String(notes||'').slice(0,500)]
+   'INSERT INTO orders(session_id,order_number,slip_no,client_request_id,notes) VALUES(?,?,?,?,?)',
+   [session.id,orderNo,slip.slip_no,client_request_id,String(notes||'').slice(0,500)]
   );
   for(const item of items){
    const m=menu.find(x=>x.id===Number(item.menu_item_id));const q=Math.max(1,Math.min(50,Number(item.quantity)||1));
    await conn.query('INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)',[o.insertId,m.id,m.name,m.price,q,money(m.price*q)]);
   }
+  await conn.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type)
+    VALUES(?,'ORDER_PLACED',NULL,'NEW','CUSTOMER')`,
+   [o.insertId]
+  );
   const [tot] = await conn.query(
    `SELECT COALESCE(SUM(oi.line_total), 0) AS subtotal
     FROM orders o
@@ -651,26 +786,42 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
    [session.id]
   );
   await conn.query('UPDATE bills SET subtotal=?,grand_total=? WHERE session_id=?',[tot[0].subtotal,tot[0].subtotal,session.id]);
-  await conn.commit();res.status(201).json({order_id:o.insertId,order_number:orderNo,total:tot[0].subtotal});
+  await conn.commit();
+  publishOrderEvent('order:created',session.id,{order_id:o.insertId,session_id:session.id,slip_no:slip.slip_no,status:'NEW'});
+  res.status(201).json({order_id:o.insertId,order_number:orderNo,slip_no:slip.slip_no,total:tot[0].subtotal});
  }catch(e){await conn.rollback();res.status(400).json({error:e.message||'Could not place order'});}finally{conn.release();}
 });
 app.get('/api/customer/session/:code',async(req,res)=>{
- const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,t.table_name,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.paid_at,
+ const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,t.table_name,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,b.paid_at,
  pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference payment_reference
  FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
+ LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
  LEFT JOIN payment_requests pr ON pr.session_id=s.id WHERE s.session_code=?`,[req.params.code]);
  if(!s.length)return res.status(404).json({error:'Session not found'});
  const clientToken=String(req.query.client_token||'');
  const [registered]=clientToken ? await pool.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[s[0].id,clientToken]) : [[]];
  if(s[0].status==='CLOSED'&&!registered.length)return res.status(410).json({error:'This customer session is closed'});
- const [orders]=registered.length ? await pool.query(`SELECT o.id,o.order_number,o.status,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
- FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,[s[0].id]) : [[]];
+ const [orders]=s[0].status!=='CLOSED'||registered.length ? await pool.query(
+  `SELECT o.id,o.order_number,o.slip_no,o.status,o.created_at,o.estimated_minutes,
+   o.cancel_reason,o.total_paused_seconds,
+   UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
+   UNIX_TIMESTAMP(o.estimated_ready_at)*1000 estimated_ready_at_ms,
+   UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
+   UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms,
+   oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   FROM orders o JOIN order_items oi ON oi.order_id=o.id
+   WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,
+  [s[0].id]
+ ) : [[]];
+ for(const row of orders){
+  Object.assign(row,computeOrderProgress(row,Number(row.server_now_ms),orderProgressMilestones));
+ }
  let upiLink=null,upiQr=null;
  if(s[0].status!=='CLOSED'&&s[0].payment_status!=='PAID'&&s[0].requested_method==='UPI'&&s[0].payment_request_status!=='REJECTED'&&validUpiVpa(process.env.UPI_VPA)){
   upiLink=createUpiLink(s[0].payment_reference,s[0].grand_total,s[0].table_name);
   upiQr=await QRCode.toDataURL(upiLink,{width:260,margin:1});
  }
- res.json({session:s[0],orders,client_ordered:registered.length>0,upi_link:upiLink,upi_qr:upiQr,upi_configured:validUpiVpa(process.env.UPI_VPA)});
+ res.json({session:s[0],orders,client_ordered:registered.length>0,progress_milestones:orderProgressMilestones,upi_link:upiLink,upi_qr:upiQr,upi_configured:validUpiVpa(process.env.UPI_VPA)});
 });
 
 app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
@@ -821,46 +972,47 @@ app.post('/api/bills/:id/payment-proof',paymentProofLimiter,parsePaymentProof,as
  }
 });
 
-app.get('/api/admin/sessions',...staff,async(_,res)=>{
+app.get('/api/admin/sessions',...khataStaff,async(req,res)=>{
  try{
   const [sessions]=await pool.query(
    `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,
-    b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,
+    b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.requested_at,
     (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id,
     (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id) order_count
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id
     JOIN bills b ON b.session_id=s.id
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
-    WHERE s.status<>'CLOSED' ORDER BY (s.status='PAYMENT_REQUESTED') DESC,s.started_at`
+    WHERE s.status<>'CLOSED' AND b.cafe_id=? ORDER BY (s.status='PAYMENT_REQUESTED') DESC,s.started_at`,
+   [req.user.cafe_id]
   );
   res.json(sessions);
  }catch(error){console.error('Live table sessions lookup failed:',error);res.status(500).json({error:'Could not load live table sessions'});}
 });
 
-app.get('/api/admin/sessions/:id',...staff,async(req,res)=>{
+app.get('/api/admin/sessions/:id',...khataStaff,async(req,res)=>{
  const sessionId=Number(req.params.id);
  if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
  try{
   const [[session]]=await pool.query(
    `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,s.ended_at,
-    b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.paid_at,
+    b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,b.paid_at,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.requested_at,
     (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
-    WHERE s.id=?`,
-   [sessionId]
+    WHERE s.id=? AND b.cafe_id=?`,
+   [sessionId,req.user.cafe_id]
   );
   if(!session)return res.status(404).json({error:'Table session not found'});
   const [rows]=await pool.query(
-   `SELECT o.id,o.order_number,o.status,o.notes,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   `SELECT o.id,o.order_number,o.slip_no,o.status,o.notes,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
     FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id,oi.id`,
    [sessionId]
   );
   const orders=new Map();
   for(const row of rows){
-   if(!orders.has(row.id))orders.set(row.id,{id:row.id,order_number:row.order_number,status:row.status,notes:row.notes,created_at:row.created_at,items:[],total:0});
+   if(!orders.has(row.id))orders.set(row.id,{id:row.id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,notes:row.notes,created_at:row.created_at,items:[],total:0});
    const order=orders.get(row.id);
    order.items.push({item_name:row.item_name,quantity:row.quantity,unit_price:row.unit_price,line_total:row.line_total});
    order.total+=Number(row.line_total);
@@ -903,11 +1055,16 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
  }catch(error){console.error('Table history lookup failed:',error);res.status(500).json({error:'Could not load table history'});}
 });
 
-app.get('/api/admin/payment-proofs/:id',...staff,async(req,res)=>{
+app.get('/api/admin/payment-proofs/:id',...khataStaff,async(req,res)=>{
  const proofId=Number(req.params.id);
  if(!Number.isSafeInteger(proofId)||proofId<1)return res.status(400).json({error:'Invalid payment proof ID'});
  try{
-  const [[proof]]=await pool.query('SELECT stored_name,mime_type FROM payment_proofs WHERE id=?',[proofId]);
+  const [[proof]]=await pool.query(
+   `SELECT pp.stored_name,pp.mime_type FROM payment_proofs pp
+    JOIN payment_requests pr ON pr.id=pp.payment_request_id
+    JOIN bills b ON b.session_id=pr.session_id WHERE pp.id=? AND b.cafe_id=?`,
+   [proofId,req.user.cafe_id]
+  );
   if(!proof)return res.status(404).json({error:'Payment proof not found'});
   res.set('Cache-Control','private, no-store');
   res.set('X-Content-Type-Options','nosniff');
@@ -917,7 +1074,320 @@ app.get('/api/admin/payment-proofs/:id',...staff,async(req,res)=>{
  }catch(error){console.error('Payment proof lookup failed:',error);res.status(500).json({error:'Could not load payment proof'});}
 });
 
-app.post('/api/admin/payments/:id/verify',...staff,async(req,res)=>{
+app.get('/api/customers',...khataStaff,async(req,res)=>{
+ const cafeId=customerCafeId(req.user),search=String(req.query.search||'').trim().slice(0,100),filter=String(req.query.filter||'ALL').toUpperCase();
+ if(!Number.isSafeInteger(cafeId)||cafeId<1)return res.status(403).json({error:'Cafe access is not configured for this account'});
+ if(!['ALL','DUE','ZERO','RECENT','HIGHEST'].includes(filter))return res.status(400).json({error:'Choose a valid customer filter'});
+ try{
+  const where=['c.cafe_id=?'],values=[cafeId];
+  if(search){
+   const mobileSearch=search.replace(/\D/g,'');
+   if(mobileSearch){where.push('(c.customer_name LIKE ? OR c.mobile LIKE ?)');values.push(`%${search}%`,`%${mobileSearch}%`)}
+   else{where.push('c.customer_name LIKE ?');values.push(`%${search}%`)}
+  }
+  const having=filter==='DUE'?'HAVING outstanding>0':filter==='ZERO'?'HAVING outstanding<=0':'';
+  const orderBy=filter==='HIGHEST'?'outstanding DESC,c.customer_name':filter==='RECENT'?'c.created_at DESC,c.id DESC':'c.customer_name,c.id';
+  const [customers]=await pool.query(
+   `SELECT c.id,c.customer_name,c.mobile,c.address,c.notes,c.created_at,
+    COALESCE(SUM(l.amount),0) outstanding,
+    COALESCE(SUM(CASE WHEN l.entry_type='BILL' THEN l.amount ELSE 0 END),0) total_bills,
+    COALESCE(SUM(CASE WHEN l.entry_type='PAYMENT' THEN -l.amount ELSE 0 END),0) payments_received
+    FROM customers c LEFT JOIN customer_ledger l ON l.customer_id=c.id AND l.cafe_id=c.cafe_id
+    WHERE ${where.join(' AND ')} GROUP BY c.id ${having} ORDER BY ${orderBy}`,
+   values
+  );
+  const [[summary]]=await pool.query(
+   `SELECT COUNT(*) total_customers,
+    COALESCE(SUM(balance>0),0) customers_with_due,
+    COALESCE(SUM(balance),0) total_outstanding,
+    COALESCE(SUM(payments_received),0) payments_received
+    FROM (
+     SELECT c.id,COALESCE(SUM(l.amount),0) balance,
+      COALESCE(SUM(CASE WHEN l.entry_type='PAYMENT' THEN -l.amount ELSE 0 END),0) payments_received
+     FROM customers c LEFT JOIN customer_ledger l ON l.customer_id=c.id AND l.cafe_id=c.cafe_id
+     WHERE c.cafe_id=? GROUP BY c.id
+    ) customer_balances`,
+   [cafeId]
+  );
+  res.json({customers,summary,filter});
+ }catch(error){console.error('Customer Khata list failed:',error);res.status(500).json({error:'Could not load customers'});}
+});
+
+app.post('/api/customers',...khataStaff,async(req,res)=>{
+ const cafeId=customerCafeId(req.user),name=String(req.body?.customer_name||'').trim(),mobile=normalizeMobile(req.body?.mobile);
+ const address=String(req.body?.address||'').trim(),notes=String(req.body?.notes||'').trim();
+ if(!Number.isSafeInteger(cafeId)||cafeId<1)return res.status(403).json({error:'Cafe access is not configured for this account'});
+ if(!name||name.length>150||!mobile)return res.status(400).json({error:'Enter a customer name and valid mobile number'});
+ if(address.length>500||notes.length>1000)return res.status(400).json({error:'Address or notes exceed the allowed length'});
+ try{
+  const [[existing]]=await pool.query('SELECT id,customer_name,mobile,address,notes,created_at FROM customers WHERE cafe_id=? AND mobile=?',[cafeId,mobile]);
+  if(existing)return res.json({customer:existing,existing:true});
+  const [result]=await pool.query(
+   'INSERT INTO customers(cafe_id,customer_name,mobile,address,notes) VALUES(?,?,?,?,?)',
+   [cafeId,name,mobile,address||null,notes||null]
+  );
+  const [[customer]]=await pool.query('SELECT id,customer_name,mobile,address,notes,created_at FROM customers WHERE id=? AND cafe_id=?',[result.insertId,cafeId]);
+  res.status(201).json({customer,existing:false});
+ }catch(error){
+  if(error.code==='ER_DUP_ENTRY'){
+   try{
+    const [[customer]]=await pool.query('SELECT id,customer_name,mobile,address,notes,created_at FROM customers WHERE cafe_id=? AND mobile=?',[cafeId,mobile]);
+    if(customer)return res.json({customer,existing:true});
+   }catch(lookupError){console.error('Duplicate customer lookup failed:',lookupError)}
+  }
+  console.error('Customer creation failed:',error);
+  res.status(500).json({error:'Could not create customer'});
+ }
+});
+
+app.get('/api/customers/reports/due',...khataStaff,async(req,res)=>{
+ const cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(cafeId)||cafeId<1)return res.status(403).json({error:'Cafe access is not configured for this account'});
+ try{
+  const [customers]=await pool.query(
+   `SELECT c.id,c.customer_name,c.mobile,COALESCE(SUM(l.amount),0) outstanding,
+    MAX(CASE WHEN l.entry_type='BILL' THEN l.created_at END) latest_bill_at
+    FROM customers c JOIN customer_ledger l ON l.customer_id=c.id AND l.cafe_id=c.cafe_id
+    WHERE c.cafe_id=? GROUP BY c.id HAVING outstanding>0 ORDER BY outstanding DESC,c.customer_name`,
+   [cafeId]
+  );
+  const [[summary]]=await pool.query(
+   `SELECT COUNT(*) customers_with_due,COALESCE(SUM(outstanding),0) total_outstanding
+    FROM (SELECT c.id,COALESCE(SUM(l.amount),0) outstanding
+     FROM customers c JOIN customer_ledger l ON l.customer_id=c.id AND l.cafe_id=c.cafe_id
+     WHERE c.cafe_id=? GROUP BY c.id HAVING outstanding>0) due_customers`,
+   [cafeId]
+  );
+  res.json({customers,summary});
+ }catch(error){console.error('Customer due report failed:',error);res.status(500).json({error:'Could not load the due report'});}
+});
+
+app.get('/api/customers/:id',...khataStaff,async(req,res)=>{
+ const customerId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Invalid customer ID'});
+ try{
+  const [[customer]]=await pool.query(
+   `SELECT c.id,c.cafe_id,c.customer_name,c.mobile,c.address,c.notes,c.created_at,c.updated_at,
+    COALESCE(SUM(l.amount),0) outstanding,
+    COALESCE(SUM(CASE WHEN l.entry_type='BILL' THEN l.amount ELSE 0 END),0) total_bills,
+    COALESCE(SUM(CASE WHEN l.entry_type='PAYMENT' THEN -l.amount ELSE 0 END),0) payments_received
+    FROM customers c LEFT JOIN customer_ledger l ON l.customer_id=c.id AND l.cafe_id=c.cafe_id
+    WHERE c.id=? AND c.cafe_id=? GROUP BY c.id`,
+   [customerId,cafeId]
+  );
+  if(!customer)return res.status(404).json({error:'Customer not found'});
+  res.json({customer});
+ }catch(error){console.error('Customer details lookup failed:',error);res.status(500).json({error:'Could not load customer details'});}
+});
+
+app.get('/api/customers/:id/ledger',...khataStaff,async(req,res)=>{
+ const customerId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Invalid customer ID'});
+ try{
+  const [[customer]]=await pool.query('SELECT id FROM customers WHERE id=? AND cafe_id=?',[customerId,cafeId]);
+  if(!customer)return res.status(404).json({error:'Customer not found'});
+  const [entries]=await pool.query(
+   `SELECT l.id,l.entry_type,l.bill_id,l.order_id,l.payment_id,l.amount,l.description,l.created_at,
+    b.session_id,b.grand_total,b.amount_due,b.payment_status,t.table_name,
+    p.method payment_method,p.external_reference
+    FROM customer_ledger l LEFT JOIN bills b ON b.id=l.bill_id
+    LEFT JOIN customer_sessions s ON s.id=b.session_id
+    LEFT JOIN cafe_tables t ON t.id=s.table_id LEFT JOIN payments p ON p.id=l.payment_id
+    WHERE l.cafe_id=? AND l.customer_id=? ORDER BY l.created_at DESC,l.id DESC`,
+   [cafeId,customerId]
+  );
+  const [[balance]]=await pool.query('SELECT COALESCE(SUM(amount),0) outstanding FROM customer_ledger WHERE cafe_id=? AND customer_id=?',[cafeId,customerId]);
+  res.json({entries,balance:Number(balance.outstanding||0)});
+ }catch(error){console.error('Customer ledger lookup failed:',error);res.status(500).json({error:'Could not load the customer ledger'});}
+});
+
+app.get('/api/customers/:id/bills',...khataStaff,async(req,res)=>{
+ const customerId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Invalid customer ID'});
+ try{
+  const [[customer]]=await pool.query('SELECT id FROM customers WHERE id=? AND cafe_id=?',[customerId,cafeId]);
+  if(!customer)return res.status(404).json({error:'Customer not found'});
+  const [rows]=await pool.query(
+   `SELECT b.id bill_id,b.session_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.paid_amount,b.amount_due,
+    b.payment_status,b.created_at,t.table_name,o.id order_id,o.slip_no,o.status order_status,
+    oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+    FROM bills b JOIN customer_sessions s ON s.id=b.session_id JOIN cafe_tables t ON t.id=s.table_id
+    LEFT JOIN orders o ON o.session_id=s.id LEFT JOIN order_items oi ON oi.order_id=o.id
+    WHERE b.cafe_id=? AND b.customer_id=? ORDER BY b.created_at DESC,b.id DESC,o.slip_no,oi.id`,
+   [cafeId,customerId]
+  );
+  const bills=new Map();
+  for(const row of rows){
+   let bill=bills.get(row.bill_id);
+   if(!bill){
+    bill={id:row.bill_id,session_id:row.session_id,table_name:row.table_name,subtotal:Number(row.subtotal),
+     tax_amount:Number(row.tax_amount),discount:Number(row.discount),grand_total:Number(row.grand_total),
+     paid_amount:Number(row.paid_amount),amount_due:Number(row.amount_due),payment_status:row.payment_status,
+     created_at:row.created_at,slips:[]};
+    bills.set(row.bill_id,bill);
+   }
+   if(row.order_id){
+    let slip=bill.slips.find(item=>item.id===row.order_id);
+    if(!slip){slip={id:row.order_id,slip_no:row.slip_no,status:row.order_status,items:[]};bill.slips.push(slip)}
+    if(row.item_name)slip.items.push({item_name:row.item_name,quantity:row.quantity,unit_price:row.unit_price,line_total:row.line_total});
+   }
+  }
+  res.json([...bills.values()]);
+ }catch(error){console.error('Customer bill history lookup failed:',error);res.status(500).json({error:'Could not load customer bills'});}
+});
+
+app.post('/api/bills/:id/mark-due',...khataStaff,async(req,res)=>{
+ const billId=Number(req.params.id),customerId=Number(req.body?.customer_id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(billId)||billId<1)return res.status(400).json({error:'Invalid bill ID'});
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Choose a customer account'});
+ if(req.body?.confirmed!==true)return res.status(400).json({error:'Confirm that this unpaid bill should be added to the customer Khata'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[bill]]=await conn.query(
+   `SELECT b.id,b.cafe_id,b.customer_id,b.session_id,b.grand_total,b.paid_amount,b.payment_status,
+    s.status session_status,t.table_name,p.id payment_request_id,p.status payment_request_status
+    FROM bills b JOIN customer_sessions s ON s.id=b.session_id JOIN cafe_tables t ON t.id=s.table_id
+    LEFT JOIN payment_requests p ON p.session_id=s.id
+    WHERE b.id=? AND b.cafe_id=? FOR UPDATE`,
+   [billId,cafeId]
+  );
+  if(!bill){await conn.rollback();transaction=false;return res.status(404).json({error:'Bill not found'});}
+  const [[customer]]=await conn.query('SELECT id FROM customers WHERE id=? AND cafe_id=? FOR UPDATE',[customerId,cafeId]);
+  if(!customer){await conn.rollback();transaction=false;return res.status(404).json({error:'Customer not found'});}
+  const [[existingEntry]]=await conn.query(
+   "SELECT id,customer_id,amount FROM customer_ledger WHERE cafe_id=? AND bill_id=? AND entry_type='BILL' FOR UPDATE",
+   [cafeId,billId]
+  );
+  if(existingEntry){
+   if(Number(existingEntry.customer_id)!==customerId){await conn.rollback();transaction=false;return res.status(409).json({error:'This bill is already assigned to another customer'});}
+   await conn.commit();transaction=false;
+   return res.json({ok:true,duplicate:true,bill_id:billId,amount_due:Number(existingEntry.amount)});
+  }
+  if(bill.session_status!=='PAYMENT_REQUESTED'||!bill.payment_request_id
+      ||!['AWAITING_METHOD','REQUESTED','PROOF_UPLOADED'].includes(bill.payment_request_status)
+      ||bill.payment_status!=='UNPAID'){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Only an unpaid, requested table bill can be transferred to Khata'});
+  }
+  const amountDue=money(Number(bill.grand_total)-Number(bill.paid_amount));
+  if(amountDue<=0){await conn.rollback();transaction=false;return res.status(409).json({error:'This bill has no outstanding amount'});}
+  const [[slips]]=await conn.query(
+   `SELECT GROUP_CONCAT(LPAD(slip_no,2,'0') ORDER BY slip_no SEPARATOR ', ') slip_numbers
+    FROM orders WHERE session_id=? AND status<>'CANCELLED'`,
+   [bill.session_id]
+  );
+  const description=`Bill #${bill.id} · ${bill.table_name} · Session ${bill.session_id}${slips.slip_numbers?` · Slip ${slips.slip_numbers}`:''}`;
+  await conn.query(
+   `INSERT INTO customer_ledger(cafe_id,customer_id,entry_type,bill_id,amount,description,created_by)
+    VALUES(?,?,'BILL',?,?,?,?)`,
+   [cafeId,customerId,billId,amountDue,description,req.user.id]
+  );
+  await conn.query(
+   "UPDATE bills SET customer_id=?,payment_status=IF(paid_amount>0,'PARTIAL','DUE'),amount_due=? WHERE id=? AND cafe_id=?",
+   [customerId,amountDue,billId,cafeId]
+  );
+  await conn.query(
+   "UPDATE payment_requests SET status='DUE',rejection_reason=NULL WHERE id=? AND status<>'VERIFIED'",
+   [bill.payment_request_id]
+  );
+  await conn.commit();transaction=false;
+  res.json({ok:true,bill_id:billId,customer_id:customerId,amount_due:amountDue});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Khata due rollback failed:',rollbackError)}}
+  console.error('Bill to Khata transfer failed:',error);
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'This bill has already been added to a customer Khata'});
+  res.status(500).json({error:'Could not add this bill to Khata'});
+ }finally{conn.release();}
+});
+
+app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
+ const customerId=Number(req.params.id),cafeId=customerCafeId(req.user),amount=money(Number(req.body?.amount));
+ const method=String(req.body?.method||'').toUpperCase(),externalReference=String(req.body?.reference||'').trim();
+ const idempotencyKey=String(req.body?.idempotency_key||'');
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Invalid customer ID'});
+ if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({error:'Enter a payment amount greater than zero'});
+ if(!['CASH','UPI','CARD','OTHER'].includes(method))return res.status(400).json({error:'Choose Cash, UPI, Card or Other'});
+ if(externalReference.length>255)return res.status(400).json({error:'Payment reference is too long'});
+ if(!/^[0-9a-f-]{36}$/i.test(idempotencyKey))return res.status(400).json({error:'A unique payment request ID is required'});
+ if(req.body?.confirmed!==true)return res.status(400).json({error:'Confirm that the cash receipt or bank/UPI credit was verified'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[customer]]=await conn.query('SELECT id FROM customers WHERE id=? AND cafe_id=? FOR UPDATE',[customerId,cafeId]);
+  if(!customer){await conn.rollback();transaction=false;return res.status(404).json({error:'Customer not found'});}
+  const [[duplicate]]=await conn.query(
+   `SELECT l.id,l.customer_id,l.amount,p.method,p.external_reference
+    FROM customer_ledger l LEFT JOIN payments p ON p.id=l.payment_id
+    WHERE l.cafe_id=? AND l.idempotency_key=? FOR UPDATE`,
+   [cafeId,idempotencyKey]
+  );
+  if(duplicate){
+   if(Number(duplicate.customer_id)!==customerId||money(-Number(duplicate.amount))!==amount
+      ||duplicate.method!==method||(duplicate.external_reference||'')!==externalReference){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'This payment request ID was already used for a different payment'});
+   }
+   const [[balance]]=await conn.query('SELECT COALESCE(SUM(amount),0) outstanding FROM customer_ledger WHERE cafe_id=? AND customer_id=?',[cafeId,customerId]);
+   await conn.commit();transaction=false;
+   return res.json({ok:true,duplicate:true,payment_id:duplicate.id,balance:Number(balance.outstanding||0)});
+  }
+  const [[balanceRow]]=await conn.query(
+   'SELECT COALESCE(SUM(amount),0) outstanding FROM customer_ledger WHERE cafe_id=? AND customer_id=?',
+   [cafeId,customerId]
+  );
+  const balance=money(Number(balanceRow.outstanding||0));
+  if(balance<=0||amount>balance){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Payment cannot exceed the current outstanding balance'});
+  }
+  const [dueBills]=await conn.query(
+   `SELECT id,paid_amount,amount_due FROM bills
+    WHERE cafe_id=? AND customer_id=? AND payment_status IN ('DUE','PARTIAL')
+    ORDER BY created_at,id FOR UPDATE`,
+   [cafeId,customerId]
+  );
+  let allocations;
+  try{allocations=allocateCustomerPayment(amount,dueBills)}
+  catch(allocationError){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:allocationError.message});
+  }
+  const paymentReference=crypto.randomUUID();
+  const [payment]=await conn.query(
+   `INSERT INTO payments(payment_request_id,session_id,customer_id,payment_type,idempotency_key,external_reference,
+    method,amount,reference,verified_by,verified_at)
+    VALUES(NULL,NULL,?,'KHATA',?,?,?,?,?,?,NOW())`,
+   [customerId,idempotencyKey,externalReference||null,method,amount,paymentReference,req.user.id]
+  );
+  await conn.query(
+   `INSERT INTO customer_ledger(cafe_id,customer_id,entry_type,payment_id,amount,description,idempotency_key,created_by)
+    VALUES(?,?,'PAYMENT',?,?,?, ?,?)`,
+   [cafeId,customerId,payment.insertId,-amount,
+    `Payment received · ${method}${externalReference?` · Ref ${externalReference}`:''}`,
+    idempotencyKey,req.user.id]
+  );
+  for(const allocation of allocations){
+   await conn.query(
+    `UPDATE bills SET paid_amount=?,amount_due=?,payment_status=?,payment_method=NULL,
+     paid_at=IF(?='PAID',NOW(),NULL) WHERE id=? AND cafe_id=? AND customer_id=?`,
+    [allocation.paid_amount,allocation.amount_due,allocation.payment_status,allocation.payment_status,
+     allocation.id,cafeId,customerId]
+   );
+  }
+  await conn.commit();transaction=false;
+  res.json({ok:true,payment_id:payment.insertId,amount,balance:money(balance-amount)});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Customer payment rollback failed:',rollbackError)}}
+  console.error('Customer Khata payment failed:',error);
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'This payment request was already processed'});
+  res.status(500).json({error:'Could not record this customer payment'});
+ }finally{conn.release();}
+});
+
+app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
  const paymentRequestId=Number(req.params.id);
  if(!Number.isSafeInteger(paymentRequestId)||paymentRequestId<1)return res.status(400).json({error:'Invalid payment request ID'});
  const conn=await pool.getConnection();
@@ -926,10 +1396,10 @@ app.post('/api/admin/payments/:id/verify',...staff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [requests]=await conn.query(
-   `SELECT p.id,p.session_id,p.method,p.status,p.reference,s.status session_status,b.grand_total,b.payment_status
+   `SELECT p.id,p.session_id,p.method,p.status,p.reference,s.status session_status,b.cafe_id,b.grand_total,b.payment_status
     FROM payment_requests p JOIN customer_sessions s ON s.id=p.session_id
-    JOIN bills b ON b.session_id=s.id WHERE p.id=? FOR UPDATE`,
-   [paymentRequestId]
+    JOIN bills b ON b.session_id=s.id WHERE p.id=? AND b.cafe_id=? FOR UPDATE`,
+   [paymentRequestId,req.user.cafe_id]
   );
   const request=requests[0];
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Payment request not found'});}
@@ -945,16 +1415,16 @@ app.post('/api/admin/payments/:id/verify',...staff,async(req,res)=>{
   const amount=money(request.grand_total);
   if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Cannot verify a zero-value bill'});}
   await conn.query(
-   'INSERT INTO payments(payment_request_id,session_id,method,amount,reference,verified_by,verified_at) VALUES(?,?,?,?,?,?,NOW())',
-   [request.id,request.session_id,request.method,amount,request.reference,req.user.id]
+   'INSERT INTO payments(cafe_id,payment_request_id,session_id,method,amount,reference,verified_by,verified_at) VALUES(?,?,?,?,?,?,?,NOW())',
+   [request.cafe_id,request.id,request.session_id,request.method,amount,request.reference,req.user.id]
   );
   await conn.query(
    "UPDATE payment_requests SET status='VERIFIED',verified_by=?,verified_at=NOW(),rejection_reason=NULL WHERE id=?",
    [req.user.id,request.id]
   );
   await conn.query(
-   "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=?,paid_at=NOW() WHERE session_id=?",
-   [request.method,amount,request.session_id]
+   "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=?,amount_due=0,paid_at=NOW() WHERE session_id=? AND cafe_id=?",
+   [request.method,amount,request.session_id,request.cafe_id]
   );
   await conn.commit();
   transaction=false;
@@ -966,21 +1436,23 @@ app.post('/api/admin/payments/:id/verify',...staff,async(req,res)=>{
  }finally{conn.release();}
 });
 
-app.post('/api/admin/payments/:id/reject',...staff,async(req,res)=>{
+app.post('/api/admin/payments/:id/reject',...khataStaff,async(req,res)=>{
  const paymentRequestId=Number(req.params.id);
  if(!Number.isSafeInteger(paymentRequestId)||paymentRequestId<1)return res.status(400).json({error:'Invalid payment request ID'});
  const reason=String(req.body?.reason||'').trim().slice(0,255)||null;
  try{
   const [result]=await pool.query(
-   "UPDATE payment_requests SET status='REJECTED',rejection_reason=? WHERE id=? AND status IN ('REQUESTED','PROOF_UPLOADED')",
-   [reason,paymentRequestId]
+   `UPDATE payment_requests p JOIN bills b ON b.session_id=p.session_id
+    SET p.status='REJECTED',p.rejection_reason=?
+    WHERE p.id=? AND b.cafe_id=? AND p.status IN ('REQUESTED','PROOF_UPLOADED')`,
+   [reason,paymentRequestId,req.user.cafe_id]
   );
   if(!Number(result.affectedRows))return res.status(404).json({error:'Pending payment request not found'});
   res.json({ok:true});
  }catch(error){console.error('Payment rejection failed:',error);res.status(500).json({error:'Could not reject this payment'});}
 });
 
-app.post('/api/admin/sessions/:id/close',...staff,async(req,res)=>{
+app.post('/api/admin/sessions/:id/close',...khataStaff,async(req,res)=>{
  const sessionId=Number(req.params.id);
  if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
  const conn=await pool.getConnection();
@@ -989,16 +1461,19 @@ app.post('/api/admin/sessions/:id/close',...staff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.payment_status,p.status payment_request_status
+   `SELECT s.status session_status,b.payment_status,b.customer_id,b.cafe_id,p.status payment_request_status
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
-    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? FOR UPDATE`,
-   [sessionId]
+    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
+   [sessionId,req.user.cafe_id]
   );
   const session=sessions[0];
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
   if(session.session_status==='CLOSED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Table session is already closed'});}
-  if(session.session_status!=='PAYMENT_REQUESTED'||session.payment_status!=='PAID'||session.payment_request_status!=='VERIFIED'){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'Verify the payment before closing this table session'});
+  const verifiedPayment=session.payment_status==='PAID'&&session.payment_request_status==='VERIFIED';
+  const transferredToKhata=['DUE','PARTIAL'].includes(session.payment_status)
+   &&session.payment_request_status==='DUE'&&Number(session.customer_id)>0;
+  if(session.session_status!=='PAYMENT_REQUESTED'||(!verifiedPayment&&!transferredToKhata)){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Verify the payment or transfer the bill to Khata before closing this table session'});
   }
   await conn.query(
    "UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=? WHERE id=? AND status='PAYMENT_REQUESTED'",
@@ -1149,32 +1624,83 @@ app.get('/api/settings/google-review/qr',...staff,async(_,res)=>{
 
 // Orders, kitchen workflow and session checkout
 app.get('/api/orders',...staff,async(_,res)=>{
- const [r]=await pool.query(`SELECT o.*,t.table_name,s.session_code,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+ const [r]=await pool.query(`SELECT o.*,t.table_name,s.session_code,oi.item_name,oi.quantity,oi.unit_price,oi.line_total,
+ UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
+ UNIX_TIMESTAMP(o.estimated_ready_at)*1000 estimated_ready_at_ms,
+ UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
+ UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms
  FROM orders o JOIN customer_sessions s ON s.id=o.session_id JOIN cafe_tables t ON t.id=s.table_id
  JOIN order_items oi ON oi.order_id=o.id WHERE s.status<>'CLOSED' ORDER BY o.created_at DESC,oi.id`);
- res.json(r);
+ for(const row of r){
+ Object.assign(row,computeOrderProgress(row,Number(row.server_now_ms),orderProgressMilestones));
+ }
+ res.json({orders:r,progress_milestones:orderProgressMilestones});
 });
 app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
+ const orderId=Number(req.params.id),nextStatus=String(req.body?.status||'');
  const allowed=['ACCEPTED','PREPARING','READY','SERVED','CANCELLED'];
- if(!allowed.includes(req.body.status))return res.status(400).json({error:'Invalid order status'});
+ if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
+ if(!allowed.includes(nextStatus))return res.status(400).json({error:'Invalid order status'});
+ const estimatedMinutes=Number(req.body?.estimated_minutes);
+ const reason=String(req.body?.reason||'').trim().slice(0,255);
+ if(nextStatus==='ACCEPTED'&&(!Number.isInteger(estimatedMinutes)||estimatedMinutes<1||estimatedMinutes>240)){
+  return res.status(400).json({error:'Set an estimated preparation time from 1 to 240 minutes'});
+ }
+ if(nextStatus==='CANCELLED'&&!reason)return res.status(400).json({error:'A reason is required to reject or cancel an order'});
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();
   transaction=true;
   const [orders]=await conn.query(
-   `SELECT o.id,o.session_id,o.status order_status,s.status session_status
+   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status
     FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
-   [req.params.id]
+   [orderId]
   );
   const order=orders[0];
   if(!order){await conn.rollback();transaction=false;return res.status(404).json({error:'Order not found'});}
-  if(order.session_status!=='ACTIVE'&&(order.order_status==='CANCELLED'||req.body.status==='CANCELLED')){
+  if(order.session_status==='CLOSED'){
    await conn.rollback();transaction=false;
-   return res.status(409).json({error:'Orders cannot be cancelled or reinstated after the final bill is requested'});
+   return res.status(409).json({error:'The table session is closed'});
   }
-  await conn.query('UPDATE orders SET status=? WHERE id=?',[req.body.status,order.id]);
-  if((order.order_status==='CANCELLED')!==(req.body.status==='CANCELLED')){
+  if(order.session_status!=='ACTIVE'&&nextStatus==='CANCELLED'){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Orders cannot be cancelled after the final bill is requested'});
+  }
+  const transitions={
+   NEW:['ACCEPTED','CANCELLED'],
+   ACCEPTED:['PREPARING','READY','CANCELLED'],
+   PREPARING:['READY','CANCELLED'],
+   READY:['SERVED','CANCELLED'],
+   SERVED:[],
+   CANCELLED:[]
+  };
+  if(!transitions[order.order_status]?.includes(nextStatus)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:`Cannot change an order from ${order.order_status} to ${nextStatus}`});
+  }
+  if(nextStatus==='ACCEPTED'){
+   await conn.query(
+    `UPDATE orders SET status='ACCEPTED',estimated_minutes=?,accepted_at=NOW(),
+     estimated_ready_at=TIMESTAMPADD(MINUTE,?,NOW()),timer_paused_at=NULL,total_paused_seconds=0
+     WHERE id=?`,
+    [estimatedMinutes,estimatedMinutes,order.id]
+   );
+  }else if(nextStatus==='READY'){
+   await conn.query("UPDATE orders SET status='READY',ready_at=NOW() WHERE id=?",[order.id]);
+  }else if(nextStatus==='SERVED'){
+   await conn.query("UPDATE orders SET status='SERVED',served_at=NOW() WHERE id=?",[order.id]);
+  }else if(nextStatus==='CANCELLED'){
+   await conn.query('UPDATE orders SET status=?,cancel_reason=? WHERE id=?',[nextStatus,reason,order.id]);
+  }else{
+   await conn.query('UPDATE orders SET status=? WHERE id=?',[nextStatus,order.id]);
+  }
+  await conn.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,'STATUS_CHANGED',?,?,?,'STAFF',?)`,
+   [order.id,order.order_status,nextStatus,req.user.id,reason||null]
+  );
+  if((order.order_status==='CANCELLED')!==(nextStatus==='CANCELLED')){
    const [[totals]]=await conn.query(
     "SELECT COALESCE(SUM(oi.line_total),0) subtotal FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? AND o.status<>'CANCELLED'",
     [order.session_id]
@@ -1186,12 +1712,164 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   }
   await conn.commit();
   transaction=false;
-  res.json({ok:true});
+  const eventPayload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:nextStatus};
+  publishOrderEvent('order:status_changed',order.session_id,eventPayload);
+  if(nextStatus==='ACCEPTED'){
+   publishOrderEvent('order:accepted',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
+   publishOrderEvent('order:progress',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
+  }
+  if(nextStatus==='SERVED')publishOrderEvent('order:served',order.session_id,eventPayload);
+  res.json({ok:true,slip_no:order.slip_no,status:nextStatus});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order status rollback failed:',rollbackError)}}
   console.error('Order status update failed:',error);
   res.status(500).json({error:'Could not update order status'});
  }finally{conn.release();}
+});
+app.post('/api/orders/:id/timer/pause',...staff,async(req,res)=>{
+ const orderId=Number(req.params.id),reason=String(req.body?.reason||'').trim().slice(0,255);
+ if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
+ if(!reason)return res.status(400).json({error:'A reason is required to pause the timer'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[order]]=await conn.query(
+   `SELECT o.id,o.session_id,o.slip_no,o.status,o.timer_paused_at,s.status session_status
+    FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
+   [orderId]
+  );
+  if(!order){await conn.rollback();transaction=false;return res.status(404).json({error:'Order not found'});}
+  if(order.session_status==='CLOSED'||!['ACCEPTED','PREPARING'].includes(order.status)){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Only an accepted or preparing order can be paused'});
+  }
+  if(order.timer_paused_at){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'This order timer is already paused'});
+  }
+  await conn.query('UPDATE orders SET timer_paused_at=NOW() WHERE id=?',[order.id]);
+  await conn.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,'TIMER_PAUSED',?,?,?,'STAFF',?)`,
+   [order.id,order.status,order.status,req.user.id,reason]
+  );
+  await conn.commit();transaction=false;
+  const payload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:order.status,reason};
+  publishOrderEvent('order:progress',order.session_id,payload);
+  res.json({ok:true,paused:true});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Timer pause rollback failed:',rollbackError)}}
+  console.error('Order timer pause failed:',error);res.status(500).json({error:'Could not pause the order timer'});
+ }finally{conn.release();}
+});
+app.post('/api/orders/:id/timer/resume',...staff,async(req,res)=>{
+ const orderId=Number(req.params.id),reason=String(req.body?.reason||'').trim().slice(0,255);
+ if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
+ if(!reason)return res.status(400).json({error:'A reason is required to resume the timer'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[order]]=await conn.query(
+   `SELECT o.id,o.session_id,o.slip_no,o.status,o.timer_paused_at,s.status session_status
+    FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
+   [orderId]
+  );
+  if(!order){await conn.rollback();transaction=false;return res.status(404).json({error:'Order not found'});}
+  if(order.session_status==='CLOSED'||!['ACCEPTED','PREPARING'].includes(order.status)){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Only an accepted or preparing order timer can be resumed'});
+  }
+  if(!order.timer_paused_at){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'This order timer is not paused'});
+  }
+  await conn.query(
+   `UPDATE orders SET
+    total_paused_seconds=total_paused_seconds+GREATEST(0,TIMESTAMPDIFF(SECOND,timer_paused_at,NOW())),
+    estimated_ready_at=TIMESTAMPADD(SECOND,GREATEST(0,TIMESTAMPDIFF(SECOND,timer_paused_at,NOW())),estimated_ready_at),
+    timer_paused_at=NULL WHERE id=?`,
+   [order.id]
+  );
+  await conn.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,'TIMER_RESUMED',?,?,?,'STAFF',?)`,
+   [order.id,order.status,order.status,req.user.id,reason]
+  );
+  await conn.commit();transaction=false;
+  const payload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:order.status,reason};
+  publishOrderEvent('order:progress',order.session_id,payload);
+  res.json({ok:true,paused:false});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Timer resume rollback failed:',rollbackError)}}
+  console.error('Order timer resume failed:',error);res.status(500).json({error:'Could not resume the order timer'});
+ }finally{conn.release();}
+});
+app.patch('/api/orders/:id/eta',...staff,async(req,res)=>{
+ const orderId=Number(req.params.id),estimatedMinutes=Number(req.body?.estimated_minutes);
+ const reason=String(req.body?.reason||'').trim().slice(0,255);
+ if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
+ if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<1||estimatedMinutes>240){
+  return res.status(400).json({error:'Set an estimated preparation time from 1 to 240 minutes'});
+ }
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[order]]=await conn.query(
+   `SELECT o.id,o.session_id,o.slip_no,o.status,o.estimated_minutes,o.accepted_at,o.timer_paused_at,
+    o.total_paused_seconds,s.status session_status,
+    UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
+    UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
+    UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms
+    FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
+   [orderId]
+  );
+  if(!order){await conn.rollback();transaction=false;return res.status(404).json({error:'Order not found'});}
+  if(order.session_status==='CLOSED'||!['ACCEPTED','PREPARING'].includes(order.status)||!order.accepted_at){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'ETA can only be adjusted after an order timer starts'});
+  }
+  const currentProgress=computeOrderProgress(order,Number(order.server_now_ms),orderProgressMilestones);
+  const elapsedSeconds=Math.max(0,Number(order.estimated_minutes)*60-currentProgress.remaining_seconds);
+  const newRemainingSeconds=Math.max(0,estimatedMinutes*60-elapsedSeconds);
+  if(order.timer_paused_at){
+   await conn.query(
+    'UPDATE orders SET estimated_minutes=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,timer_paused_at) WHERE id=?',
+    [estimatedMinutes,newRemainingSeconds,order.id]
+   );
+  }else{
+   await conn.query(
+    'UPDATE orders SET estimated_minutes=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,NOW()) WHERE id=?',
+    [estimatedMinutes,newRemainingSeconds,order.id]
+   );
+  }
+  const historyReason=reason||`Estimated preparation time changed from ${order.estimated_minutes} to ${estimatedMinutes} minutes`;
+  await conn.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,'ETA_ADJUSTED',?,?,?,'STAFF',?)`,
+   [order.id,order.status,order.status,req.user.id,historyReason]
+  );
+  await conn.commit();transaction=false;
+  const payload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:order.status,estimated_minutes:estimatedMinutes,reason:historyReason};
+  publishOrderEvent('order:eta_updated',order.session_id,payload);
+  publishOrderEvent('order:progress',order.session_id,payload);
+  res.json({ok:true,estimated_minutes:estimatedMinutes,remaining_seconds:newRemainingSeconds});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('ETA update rollback failed:',rollbackError)}}
+  console.error('Order ETA update failed:',error);res.status(500).json({error:'Could not update the estimated preparation time'});
+ }finally{conn.release();}
+});
+app.get('/api/orders/:id/history',...staff,async(req,res)=>{
+ const orderId=Number(req.params.id);
+ if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
+ try{
+  const [[exists]]=await pool.query('SELECT id FROM orders WHERE id=?',[orderId]);
+  if(!exists)return res.status(404).json({error:'Order not found'});
+  const [history]=await pool.query(
+   `SELECT h.id,h.action,h.old_status,h.new_status,h.actor_type,h.reason,h.created_at,u.name changed_by
+    FROM order_status_history h LEFT JOIN users u ON u.id=h.changed_by
+    WHERE h.order_id=? ORDER BY h.created_at,h.id`,
+   [orderId]
+  );
+  res.json(history);
+ }catch(error){console.error('Order status history lookup failed:',error);res.status(500).json({error:'Could not load order status history'});}
 });
 app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
  const sessionId=Number(req.params.id);
@@ -1226,7 +1904,7 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
   res.status(500).json({error:'Could not request the final bill'});
  }finally{conn.release();}
 });
-app.post('/api/sessions/:id/pay-and-close',...staff,async(req,res)=>{
+app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
  const paymentMethod=String(req.body?.payment_method||'').toUpperCase();
  const paidAmount=Number(req.body?.paid_amount);
  if(!['CASH','UPI'].includes(paymentMethod)||!Number.isFinite(paidAmount)||paidAmount<0)return res.status(400).json({error:'Enter the verified payment method and amount'});
@@ -1236,10 +1914,10 @@ app.post('/api/sessions/:id/pay-and-close',...staff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.grand_total,b.payment_status,b.payment_method,p.status payment_request_status
+   `SELECT s.status session_status,b.grand_total,b.payment_status,b.payment_method,b.cafe_id,p.status payment_request_status
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
-    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? FOR UPDATE`,
-   [req.params.id]
+   LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
+   [req.params.id,req.user.cafe_id]
   );
   const session=sessions[0];
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
@@ -1287,7 +1965,7 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
   return res.status(400).json({error:'Enter a valid date in YYYY-MM-DD format'});
  }
  try{
-  const [rows]=await pool.query(`SELECT o.id,o.session_id,o.order_number,o.status,o.created_at,t.table_name,s.status session_status,
+  const [rows]=await pool.query(`SELECT o.id,o.session_id,o.order_number,o.slip_no,o.status,o.created_at,t.table_name,s.status session_status,
    b.payment_status,b.payment_method,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.paid_amount,
    oi.item_name,oi.quantity,oi.line_total
    FROM orders o JOIN customer_sessions s ON s.id=o.session_id
@@ -1299,7 +1977,7 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
   for(const row of rows){
    let order=orderMap.get(row.id);
    if(!order){
-    order={id:row.id,session_id:row.session_id,order_number:row.order_number,status:row.status,created_at:row.created_at,table_name:row.table_name,
+    order={id:row.id,session_id:row.session_id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,created_at:row.created_at,table_name:row.table_name,
      session_status:row.session_status,payment_status:row.payment_status||'UNPAID',payment_method:row.payment_method,
      subtotal:Number(row.subtotal||0),tax_amount:Number(row.tax_amount||0),discount:Number(row.discount||0),
      grand_total:Number(row.grand_total||0),paid_amount:Number(row.paid_amount||0),item_count:0,order_total:0,items:[]};
@@ -1321,4 +1999,4 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
 });
 
 const port=process.env.PORT||5000;
-app.listen(port,()=>console.log(`Elevene 11 Cafe API running on ${port}`));
+httpServer.listen(port,()=>console.log(`Elevene 11 Cafe API running on ${port}`));

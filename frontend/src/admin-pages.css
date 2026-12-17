@@ -14,3 +14,34 @@
 
 .kitchen-order-receipt{display:grid;gap:10px;max-width:440px;margin:9px auto;padding:15px;border:1px dashed #b8c9bf;border-radius:10px;background:#fffefa;color:#243b30;font-variant-numeric:tabular-nums}.kitchen-order-receipt>header{display:grid;gap:4px;padding-bottom:9px;border-bottom:1px dashed #cbd7d0;text-align:center}.kitchen-order-receipt>header span{font:800 16px Manrope}.kitchen-order-receipt>header b{font-size:10px;letter-spacing:1.5px}.kitchen-receipt-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;font-size:9px;color:#718177}.kitchen-receipt-meta span{display:grid;gap:3px}.kitchen-receipt-meta b{color:#243b30;font-size:10px}.kitchen-receipt-items{display:grid;border-top:1px dashed #cbd7d0}.kitchen-receipt-item{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed #e2e8e4;font-size:10px}.kitchen-receipt-item>span{display:grid;gap:3px}.kitchen-receipt-item small{color:#718177;font-size:9px}.kitchen-receipt-notes{margin:0;padding:8px;border-radius:6px;background:#fff5da;font-size:10px}.kitchen-order-receipt>footer{display:flex;justify-content:space-between;padding-top:8px;border-top:1px dashed #cbd7d0;font-size:12px;font-weight:800}.kitchen-receipt-status{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;font-size:9px;color:#718177}
 @media print{body *{visibility:hidden!important}.kitchen-order-receipt,.kitchen-order-receipt *{visibility:visible!important}.kitchen-order-receipt{position:absolute!important;top:0;left:0;width:80mm;max-width:none;margin:0;padding:7mm;border:0;border-radius:0;box-shadow:none;background:#fff;color:#111;font-family:Arial,sans-serif}.kitchen-order-receipt>header span,.kitchen-receipt-meta b,.kitchen-receipt-item,.kitchen-order-receipt>footer{color:#111}.kitchen-receipt-status .order-status{border:1px solid #bbb;background:#fff;color:#111}}
+
+.kitchen-delay-alert{padding:10px 13px;border:1px solid #f1d59d;border-radius:11px;background:#fff6e3;color:#8f620e;font-size:11px;font-weight:700;line-height:1.5}
+.kitchen-order-receipt>header b{font-size:12px}
+.kitchen-timer-panel{display:flex;align-items:center;gap:14px;max-width:440px;margin:12px auto;padding:12px;border:1px solid #e3ece6;border-radius:13px;background:#f8fbf9}
+.kitchen-timer-panel .circular-order-clock{flex:0 0 116px;width:116px}
+.kitchen-timer-panel .circular-clock-waiting{flex:0 0 116px;min-height:116px;padding:12px}
+.kitchen-timer-panel .circular-clock-waiting>span{font-size:18px}
+.kitchen-timer-panel .circular-clock-waiting b{font-size:9px}
+.kitchen-timer-panel .circular-clock-waiting small{font-size:8px}
+.kitchen-timer-panel .order-clock-reading strong{font-size:19px}
+.kitchen-timer-panel .order-clock-reading small{font-size:7px}
+.kitchen-timer-copy{display:grid;gap:5px;min-width:0}
+.kitchen-timer-copy>b{color:#214b3c;font-size:11px;line-height:1.45}
+.kitchen-timer-copy>small{color:#75877e;font-size:9px;line-height:1.5}
+.kitchen-order-controls{display:flex;align-items:flex-end;flex-wrap:wrap;gap:7px;max-width:440px;margin:10px auto}
+.kitchen-order-controls>label{display:grid;gap:4px;min-width:145px;color:#597468;font-size:9px;font-weight:700}
+.kitchen-order-controls input{width:100%;padding:8px;border:1px solid #dce8e1;border-radius:8px;background:#fff;color:#214b3c;font-size:11px}
+.kitchen-order-controls button{min-height:33px;padding:8px 10px;border:1px solid #dbe8df;border-radius:8px;background:#f4f8f5;color:#315b47;font-size:9px;font-weight:800}
+.kitchen-order-controls button.primary{border-color:#08764f;background:#08764f;color:#fff}
+.kitchen-order-controls button.danger{border-color:#f0d7d4;background:#fff4f2;color:#a2473c}
+.kitchen-order-controls button:disabled{opacity:.55;cursor:not-allowed}
+.kitchen-order-controls>p,.kitchen-order-complete,.kitchen-order-cancelled{width:100%;margin:2px 0;padding:9px 10px;border-radius:9px;background:#e8f7ed;color:#08794f;font-size:10px;line-height:1.5}
+.kitchen-order-cancelled{background:#fff0ee;color:#a2473c}
+.orders-table .order-view-button{font-weight:800}
+@media(max-width:560px){
+ .kitchen-timer-panel{align-items:flex-start;padding:9px}
+ .kitchen-timer-panel .circular-order-clock,.kitchen-timer-panel .circular-clock-waiting{flex-basis:100px;width:100px;min-height:100px}
+ .kitchen-order-controls{align-items:stretch}
+ .kitchen-order-controls>label{flex:1 1 100%}
+ .kitchen-order-controls button{flex:1 1 auto}
+}
