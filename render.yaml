@@ -12,8 +12,8 @@ services:
         sync: false
       - key: DB_SSL
         value: "true"
-      - key: DB_SSL_REJECT_UNAUTHORIZED
-        value: "false"
+      - key: DB_SSL_CA_PATH
+        value: /etc/secrets/ca.pem
       - key: JWT_SECRET
         generateValue: true
       - key: TOTP_ENCRYPTION_KEY
