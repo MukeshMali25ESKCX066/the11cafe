@@ -95,7 +95,7 @@ Menu photos are stored on the API service filesystem. Render's ephemeral filesys
 
 ## Google Review
 
-The original admin UI does not include Settings screens. The optional customer review prompt is still supported; authorized staff can configure the link through `PUT /api/settings/google-review` with a JWT and a JSON body such as `{"url":"https://g.page/r/your-cafe/review"}`.
+Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. After staff verifies payment, the customer device that placed an order is redirected to that link once for the table session. No redirect occurs until a review link is configured.
 
 ## Authenticator app security
 
@@ -133,9 +133,9 @@ This is a functional starter/MVP, not a fully audited production POS. Before liv
 
 
 ### Customer repeat-order option
-After the manager closes a paid table session, the customer's page shows the Google Review button and an **Order Again / Visit Again** option. If the customer is still at the cafe and taps it, the same permanent table QR page reloads and starts a fresh table session, allowing a new order. The previous bill/session remains closed.
+After a payment is verified, the ordering customer's page opens the configured Google Review link. After the manager closes the paid table session, the customer's page also shows the Google Review button and an **Order Again / Visit Again** option. If the customer is still at the cafe and taps it, the same permanent table QR page reloads and starts a fresh table session, allowing a new order. The previous bill/session remains closed.
 
 ### Customer-specific Google Review trigger
-The review screen is shown only on the browser/device that actually placed at least one order in that table session. Each browser tab keeps a private session device token; the backend registers it only when an order is successfully placed. When Admin/Manager closes the paid session, that device detects the closure and displays the Google Review button. Other phones that only scanned the QR but did not order will not receive the review prompt. The customer browser must remain open and connected to the internet for the automatic screen transition.
+The automatic review redirect is limited to the browser/device that placed at least one order in that table session. Each browser tab keeps a private session device token; the backend registers it only when an order is successfully placed. The customer browser must remain open and connected to the internet until staff verifies payment for the automatic redirect. Other phones that only scanned the QR will not be redirected.
 
 If upgrading an existing database, run the updated `backend/sql/schema.sql` once so the `session_ordering_clients` table is created. `CREATE TABLE IF NOT EXISTS` makes this safe for existing data.

@@ -226,13 +226,13 @@ function Customer(){
  useEffect(()=>{if(!data?.session?.code)return;refreshSession();const timer=setInterval(refreshSession,5000);return()=>clearInterval(timer)},[data?.session?.code]);
  useEffect(()=>{
   const sessionId=data?.session?.id;
-  if(!sessionId||!review||data?.payment_request?.status!=='VERIFIED'||data?.bill?.payment_status!=='PAID')return;
+  if(!sessionId||!eligible||!review||data?.payment_request?.status!=='VERIFIED'||data?.bill?.payment_status!=='PAID')return;
   const redirectKey=`e11_google_review_${sessionId}`;
   if(reviewRedirected.current||sessionStorage.getItem(redirectKey))return;
   reviewRedirected.current=true;
   sessionStorage.setItem(redirectKey,'1');
   window.location.assign(review);
- },[data?.bill?.payment_status,data?.payment_request?.status,data?.session?.id,review]);
+ },[data?.bill?.payment_status,data?.payment_request?.status,data?.session?.id,eligible,review]);
  useEffect(()=>{
   if(!cartOpen)return;
   const previousOverflow=document.body.style.overflow;
