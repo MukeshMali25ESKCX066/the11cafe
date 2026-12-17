@@ -95,7 +95,7 @@ Menu photos are stored on the API service filesystem. Render's ephemeral filesys
 
 ## Google Review
 
-Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. After staff verifies payment, the customer device that placed an order is redirected to that link once for the table session. No redirect occurs until a review link is configured.
+Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. For cash, the ordering customer's device opens the link in a separate tab after the cash request is accepted; for UPI, it opens after the customer submits payment proof. If no UPI proof is submitted, it opens after staff verifies payment. The customer stays on the invoice screen, which also shows a review link on the paid bill. Automatic opening is attempted once per table session and only when a review link is configured; browser popup settings may require using the invoice link instead.
 
 ## Authenticator app security
 
@@ -110,10 +110,11 @@ For an existing database, run `npm run migrate` from `backend` before starting t
 4. Scan the QR using a phone on the same network.
 5. For phone testing, set `VITE_PUBLIC_BASE_URL` to the computer's LAN URL in `frontend/.env`, and configure backend CORS if needed.
 6. Place one or more orders. Scan again from another phone to join the same active table session.
-7. Request the final bill; ordering is then locked and the configured GST is added.
-8. Select cash or UPI. For UPI, set `UPI_VPA`; the customer sees a dynamic QR/app link.
-9. In **Live Billing**, staff verify the actual cash receipt or bank/UPI credit, then close the session.
-10. Scan the permanent table QR again; it starts a fresh session. Previous order history remains staff-only.
+7. Request the final bill; ordering is then locked and the customer sees one itemized UNPAID invoice for the whole table session. Each non-cancelled order has its own sequential Slip No. (01, 02, 03, …).
+8. The customer can choose cash or UPI, use **Download Bill (PDF)** and choose **Save as PDF** in the browser print dialog, or use **Print 80mm Slip** for a thermal printer. For UPI, set `UPI_VPA` so the customer sees a dynamic QR/app link.
+9. In **Live Billing**, staff verify the actual cash receipt or bank/UPI credit. The invoice updates to PAID and can be downloaded again.
+10. Staff close the verified session from **Live Billing**; the table becomes available for the next customer.
+11. Scan the permanent table QR again; it starts a fresh session. Previous order history remains staff-only.
 
 ## Important notes before real cafe deployment
 This is a functional starter/MVP, not a fully audited production POS. Before live commercial use:
@@ -133,9 +134,9 @@ This is a functional starter/MVP, not a fully audited production POS. Before liv
 
 
 ### Customer repeat-order option
-After a payment is verified, the ordering customer's page opens the configured Google Review link. After the manager closes the paid table session, the customer's page also shows the Google Review button and an **Order Again / Visit Again** option. If the customer is still at the cafe and taps it, the same permanent table QR page reloads and starts a fresh table session, allowing a new order. The previous bill/session remains closed.
+After a cash request is accepted or UPI proof is submitted, the configured Google Review link opens in a separate tab where browser settings permit. If no UPI proof is submitted, the link is offered after staff verifies payment. The customer remains on the invoice to see PAID status and download the bill. After the manager closes the paid table session, the customer's page also shows the Google Review button and an **Order Again / Visit Again** option. If the customer is still at the cafe and taps it, the same permanent table QR page reloads and starts a fresh table session, allowing a new order. The previous bill/session remains closed.
 
 ### Customer-specific Google Review trigger
-The automatic review redirect is limited to the browser/device that placed at least one order in that table session. Each browser tab keeps a private session device token; the backend registers it only when an order is successfully placed. The customer browser must remain open and connected to the internet until staff verifies payment for the automatic redirect. Other phones that only scanned the QR will not be redirected.
+The automatic review prompt is limited to the browser/device that placed at least one order in that table session. Each browser tab keeps a private session device token; the backend registers it only when an order is successfully placed. For cash, the browser must remain open until the cash request succeeds; for UPI, it must remain open until payment proof is submitted, or until staff verifies payment if no proof was uploaded. Other phones that only scanned the QR will not receive the prompt.
 
 If upgrading an existing database, run the updated `backend/sql/schema.sql` once so the `session_ordering_clients` table is created. `CREATE TABLE IF NOT EXISTS` makes this safe for existing data.

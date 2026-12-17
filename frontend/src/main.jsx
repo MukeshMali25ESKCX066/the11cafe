@@ -15,6 +15,17 @@ const HomePage=React.lazy(()=>import('./HomePage.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
 const assetUrl=url=>url?.startsWith('/uploads/')&&apiOrigin?`${apiOrigin}${url}`:url;
+const googleReviewRedirectKey=sessionId=>`e11_google_review_${sessionId}`;
+function redirectToGoogleReview(sessionId,url){
+ if(!url)return false;
+ const key=googleReviewRedirectKey(sessionId);
+ if(sessionStorage.getItem(key))return false;
+ const reviewWindow=window.open(url,'_blank');
+ if(!reviewWindow)return false;
+ reviewWindow.opener=null;
+ sessionStorage.setItem(key,'1');
+ return true;
+}
 const api=async(path,opts={})=>{const token=localStorage.getItem('token'),headers={...(opts.headers||{})};if(!(opts.body instanceof FormData))headers['Content-Type']='application/json';if(token)headers.Authorization='Bearer '+token;const r=await fetch(apiBaseUrl+path,{...opts,headers});let d;try{d=await r.json()}catch{throw Error(`Invalid server response (${r.status})`)}if(!r.ok)throw Error(d.error||'Request failed');return d};
 function useAuth(){const [user,setUser]=useState(()=>JSON.parse(localStorage.getItem('user')||'null'));return{user,setUser,logout:()=>{localStorage.removeItem('token');localStorage.removeItem('user');setUser(null)}}}
 function Protected({auth,children}){return auth.user?children:<Navigate to="/login" replace/>}
@@ -108,7 +119,77 @@ function MenuAdmin(){
   {categoryDialog&&<div className="modal menu-add-modal" role="dialog" aria-modal="true" aria-label={editingCategoryId?'Edit category':'Add category'}><form className="modal-card menu-add-card" onSubmit={saveCategory}><button type="button" className="close" onClick={()=>setCategoryDialog(false)} aria-label="Close category form">✕</button><h2>{editingCategoryId?'Edit Category':'Add Category'}</h2><p>Organize menu items into customer-friendly categories.</p><label>Category name<input autoFocus required maxLength="100" value={categoryName} onChange={event=>setCategoryName(event.target.value)} placeholder="e.g. Beverages"/></label>{error&&<p className="error">{error}</p>}<button className="primary menu-save-button">{editingCategoryId?'Save Category':'Create Category'}</button></form></div>}
  </div>
 }
-function Orders(){const[rows,setRows]=useState([]),[filter,setFilter]=useState('ALL'),[search,setSearch]=useState(''),[selectedId,setSelectedId]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[loading,setLoading]=useState(true);async function load(){try{const data=await api('/orders');setRows(data);const ids=[...new Set(data.map(row=>row.id))];setSelectedId(current=>ids.includes(current)?current:ids[0]??null);setError('')}catch(e){setError(e.message)}finally{setLoading(false)}}useEffect(()=>{load();const timer=setInterval(load,5000);return()=>clearInterval(timer)},[]);const grouped=new Map();rows.forEach(row=>{if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,order_number:row.order_number,table_name:row.table_name,status:row.status,created_at:row.created_at,items:[],amount:0});const order=grouped.get(row.id);order.items.push(row);order.amount+=Number(row.line_total||0)});const orders=[...grouped.values()];const activeOrders=orders.filter(order=>!['SERVED','CANCELLED'].includes(order.status));const counts={all:orders.length,preparing:orders.filter(order=>['NEW','ACCEPTED','PREPARING'].includes(order.status)).length,ready:orders.filter(order=>order.status==='READY').length,delivered:orders.filter(order=>order.status==='SERVED').length};const filtered=orders.filter(order=>(filter==='ALL'||(filter==='PREPARING'?['NEW','ACCEPTED','PREPARING'].includes(order.status):filter==='READY'?order.status==='READY':order.status==='SERVED'))&&`${order.order_number} ${order.table_name}`.toLowerCase().includes(search.trim().toLowerCase()));const selected=orders.find(order=>order.id===selectedId)||null;const statusLabel={NEW:'Order Placed',ACCEPTED:'Accepted',PREPARING:'Preparing',READY:'Ready',SERVED:'Delivered',CANCELLED:'Cancelled'};const nextStatus={NEW:'ACCEPTED',ACCEPTED:'PREPARING',PREPARING:'READY',READY:'SERVED'};const time=value=>value?new Date(value).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'—';async function updateStatus(id,status){setError('');setMessage('');try{await api(`/orders/${id}/status`,{method:'PATCH',body:JSON.stringify({status})});setMessage('Order status updated.');await load()}catch(e){setError(e.message)}}const tabs=[['ALL','All Orders',counts.all],['PREPARING','Preparing',counts.preparing],['READY','Ready',counts.ready],['DELIVERED','Delivered',counts.delivered]];return <div className="orders-page"><div className="admin-page-heading"><div><h1>Orders & Kitchen</h1><p>Track orders, manage kitchen and update status.</p></div><div className="admin-date"><span>◷</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div><div className="orders-summary"><article><span>🛒</span><div><b>{activeOrders.length}</b><small>Active Orders</small></div></article><article><span>◷</span><div><b>{counts.preparing}</b><small>Preparing</small></div></article><article><span>✓</span><div><b>{counts.ready}</b><small>Ready</small></div></article></div>{error&&<p className="error admin-page-message">{error}</p>}{message&&<p className="notice admin-page-message">{message}</p>}<section className="orders-panel"><div className="orders-toolbar"><div className="orders-tabs">{tabs.map(([key,label,count])=><button key={key} className={filter===key?'active':''} onClick={()=>setFilter(key)}>{label} <b>{count}</b></button>)}</div><label className="admin-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search by Order ID or table..."/></label><button className="refresh-orders" onClick={load}>↻ Refresh</button></div><div className="orders-table-wrap"><table className="orders-table"><thead><tr><th>Order ID</th><th>Table</th><th>Items</th><th>Amount</th><th>Status</th><th>Time</th><th>Actions</th></tr></thead><tbody>{loading?<tr><td colSpan="7" className="orders-empty">Loading live orders…</td></tr>:filtered.length?filtered.map(order=><tr key={order.id} className={selectedId===order.id?'selected':''}><td><b>#{order.order_number}</b></td><td>{order.table_name}</td><td>{order.items.map(item=>`${item.quantity} × ${item.item_name}`).join(' · ')}</td><td>₹{order.amount.toLocaleString('en-IN')}</td><td><span className={`order-status ${order.status.toLowerCase()}`}>{statusLabel[order.status]||order.status}</span></td><td>{time(order.created_at)}</td><td><button className="order-view-button" onClick={()=>setSelectedId(order.id)}>View</button><select aria-label={`Update status for ${order.order_number}`} value={order.status} onChange={event=>updateStatus(order.id,event.target.value)}>{['NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED'].map(status=><option key={status} value={status}>{statusLabel[status]}</option>)}</select></td></tr>):<tr><td colSpan="7" className="orders-empty">{search?'No orders match your search.':'No active orders right now.'}</td></tr>}</tbody></table></div></section><div className="orders-bottom-grid"><section className="kitchen-flow-panel"><div className="admin-section-heading"><h2>Kitchen Display</h2><span>● Live kitchen</span></div>{selected?<><div className="kitchen-current-order"><b>{selected.order_number} · {selected.table_name}</b><span>{selected.items.map(item=>`${item.quantity} × ${item.item_name}`).join(' · ')}</span></div><div className="kitchen-flow">{[['✓','Order Placed'],['→','Preparing'],['✓','Ready to Serve'],['▣','Delivered']].map(([icon,label],index)=>{const current={NEW:0,ACCEPTED:1,PREPARING:1,READY:2,SERVED:3,CANCELLED:-1}[selected.status]??0;return <div className={`kitchen-stage ${index<=current?'complete':''}`} key={label}><i>{icon}</i><span>{label}</span></div>})}</div><button className="primary next-order-status" disabled={!nextStatus[selected.status]} onClick={()=>updateStatus(selected.id,nextStatus[selected.status])}>{nextStatus[selected.status]?`Mark ${statusLabel[nextStatus[selected.status]]}`:'Order complete'}</button></>:<p className="orders-empty">Select an active order to view its kitchen progress.</p>}</section><section className="order-quick-panel"><h2>Quick Actions</h2><button onClick={()=>window.print()}>▣ Print KOT</button><button disabled={!selected||!nextStatus[selected.status]} onClick={()=>selected&&updateStatus(selected.id,nextStatus[selected.status])}>↻ Update Status</button></section></div></div>}
+function Orders(){
+ const[rows,setRows]=useState([]),[filter,setFilter]=useState('ALL'),[search,setSearch]=useState(''),[selectedId,setSelectedId]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[loading,setLoading]=useState(true);
+ async function load(){
+  try{
+   const data=await api('/orders');
+   setRows(data);
+   const ids=[...new Set(data.map(row=>row.id))];
+   setSelectedId(current=>ids.includes(current)?current:ids[0]??null);
+   setError('');
+  }catch(e){setError(e.message)}
+  finally{setLoading(false)}
+ }
+ useEffect(()=>{load();const timer=setInterval(load,5000);return()=>clearInterval(timer)},[]);
+ const grouped=new Map();
+ rows.forEach(row=>{
+  if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,order_number:row.order_number,table_name:row.table_name,status:row.status,notes:row.notes,created_at:row.created_at,items:[],amount:0});
+  const order=grouped.get(row.id);
+  order.items.push(row);
+  order.amount+=Number(row.line_total||0);
+ });
+ const orders=[...grouped.values()];
+ const activeOrders=orders.filter(order=>!['SERVED','CANCELLED'].includes(order.status));
+ const counts={all:orders.length,preparing:orders.filter(order=>['NEW','ACCEPTED','PREPARING'].includes(order.status)).length,ready:orders.filter(order=>order.status==='READY').length,delivered:orders.filter(order=>order.status==='SERVED').length};
+ const filtered=orders.filter(order=>(filter==='ALL'||(filter==='PREPARING'?['NEW','ACCEPTED','PREPARING'].includes(order.status):filter==='READY'?order.status==='READY':order.status==='SERVED'))&&`${order.order_number} ${order.table_name}`.toLowerCase().includes(search.trim().toLowerCase()));
+ const selected=orders.find(order=>order.id===selectedId)||null;
+ const statusLabel={NEW:'Order Placed',ACCEPTED:'Accepted',PREPARING:'Preparing',READY:'Ready',SERVED:'Delivered',CANCELLED:'Cancelled'};
+ const nextStatus={NEW:'ACCEPTED',ACCEPTED:'PREPARING',PREPARING:'READY',READY:'SERVED'};
+ const money=value=>'₹'+Number(value||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const time=value=>value?new Date(value).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'—';
+ async function updateStatus(id,status){
+  setError('');setMessage('');
+  try{
+   await api(`/orders/${id}/status`,{method:'PATCH',body:JSON.stringify({status})});
+   setMessage('Order status updated.');
+   await load();
+  }catch(e){setError(e.message)}
+ }
+ const tabs=[['ALL','All Orders',counts.all],['PREPARING','Preparing',counts.preparing],['READY','Ready',counts.ready],['DELIVERED','Delivered',counts.delivered]];
+ return <div className="orders-page">
+  <div className="admin-page-heading"><div><h1>Orders & Kitchen</h1><p>Track orders, manage kitchen and update status.</p></div><div className="admin-date"><span>◷</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div>
+  <div className="orders-summary"><article><span>🛒</span><div><b>{activeOrders.length}</b><small>Active Orders</small></div></article><article><span>◷</span><div><b>{counts.preparing}</b><small>Preparing</small></div></article><article><span>✓</span><div><b>{counts.ready}</b><small>Ready</small></div></article></div>
+  {error&&<p className="error admin-page-message">{error}</p>}
+  {message&&<p className="notice admin-page-message">{message}</p>}
+  <section className="orders-panel">
+   <div className="orders-toolbar"><div className="orders-tabs">{tabs.map(([key,label,count])=><button key={key} className={filter===key?'active':''} onClick={()=>setFilter(key)}>{label} <b>{count}</b></button>)}</div><label className="admin-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search by Order ID or table..."/></label><button className="refresh-orders" onClick={load}>↻ Refresh</button></div>
+   <div className="orders-table-wrap"><table className="orders-table"><thead><tr><th>Order ID</th><th>Table</th><th>Items</th><th>Amount</th><th>Status</th><th>Time</th><th>Actions</th></tr></thead><tbody>
+    {loading?<tr><td colSpan="7" className="orders-empty">Loading live orders…</td></tr>:filtered.length?filtered.map(order=><tr key={order.id} className={selectedId===order.id?'selected':''}><td><b>#{order.order_number}</b></td><td>{order.table_name}</td><td>{order.items.map(item=>`${item.quantity} × ${item.item_name}`).join(' · ')}</td><td>{money(order.amount)}</td><td><span className={`order-status ${order.status.toLowerCase()}`}>{statusLabel[order.status]||order.status}</span></td><td>{time(order.created_at)}</td><td><button className="order-view-button" onClick={()=>setSelectedId(order.id)}>View</button><select aria-label={`Update status for ${order.order_number}`} value={order.status} onChange={event=>updateStatus(order.id,event.target.value)}>{['NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED'].map(status=><option key={status} value={status}>{statusLabel[status]}</option>)}</select></td></tr>):<tr><td colSpan="7" className="orders-empty">{search?'No orders match your search.':'No active orders right now.'}</td></tr>}
+   </tbody></table></div>
+  </section>
+  <div className="orders-bottom-grid">
+   <section className="kitchen-flow-panel">
+    <div className="admin-section-heading"><h2>Kitchen Display</h2><span>● Live kitchen</span></div>
+    {selected?<>
+     <article className="kitchen-order-receipt">
+      <header><span>The Elevene 11 Cafe</span><b>ORDER BILL</b></header>
+      <div className="kitchen-receipt-meta"><span>Order <b>#{selected.order_number}</b></span><span>Table <b>{selected.table_name}</b></span><span>Time <b>{time(selected.created_at)}</b></span></div>
+      <div className="kitchen-receipt-items">
+       {selected.items.map((item,index)=><div className="kitchen-receipt-item" key={`${selected.id}-${index}`}><span><b>{item.quantity} ×</b> {item.item_name}<small>{money(item.unit_price)} each</small></span><b>{money(item.line_total)}</b></div>)}
+      </div>
+      {selected.notes&&<p className="kitchen-receipt-notes"><b>Notes:</b> {selected.notes}</p>}
+      <footer><span>Total</span><b>{money(selected.amount)}</b></footer>
+      <div className="kitchen-receipt-status"><span>Kitchen status</span><b className={`order-status ${selected.status.toLowerCase()}`}>{statusLabel[selected.status]||selected.status}</b></div>
+     </article>
+     <div className="kitchen-flow">{[['✓','Order Placed'],['→','Preparing'],['✓','Ready to Serve'],['▣','Delivered']].map(([icon,label],index)=>{const current={NEW:0,ACCEPTED:1,PREPARING:1,READY:2,SERVED:3,CANCELLED:-1}[selected.status]??0;return <div className={`kitchen-stage ${index<=current?'complete':''}`} key={label}><i>{icon}</i><span>{label}</span></div>})}</div>
+     <button className="primary next-order-status" disabled={!nextStatus[selected.status]} onClick={()=>updateStatus(selected.id,nextStatus[selected.status])}>{nextStatus[selected.status]?`Mark ${statusLabel[nextStatus[selected.status]]}`:'Order complete'}</button>
+    </>:<p className="orders-empty">Select an active order to view its bill and kitchen progress.</p>}
+   </section>
+   <section className="order-quick-panel"><h2>Quick Actions</h2><button disabled={!selected} onClick={()=>window.print()}>▣ Print Order Bill</button><button disabled={!selected||!nextStatus[selected.status]} onClick={()=>selected&&updateStatus(selected.id,nextStatus[selected.status])}>↻ Update Status</button></section>
+  </div>
+ </div>
+}
 function Users(){const[users,setUsers]=useState([]),[form,setForm]=useState({name:'',email:'',password:'',role:'MANAGER'}),[search,setSearch]=useState(''),[filter,setFilter]=useState('ALL'),[editingId,setEditingId]=useState(null),[showModal,setShowModal]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[loading,setLoading]=useState(true);async function load(){try{setUsers(await api('/users'));setError('')}catch(e){setError(e.message)}finally{setLoading(false)}}useEffect(()=>{load()},[]);const activeUsers=users.filter(user=>Boolean(Number(user.active)));const counts={all:users.length,admins:activeUsers.filter(user=>user.role==='ADMIN').length,managers:activeUsers.filter(user=>user.role==='MANAGER').length,inactive:users.length-activeUsers.length};const filtered=users.filter(user=>(filter==='ALL'||(filter==='INACTIVE'?!Number(user.active):user.role===filter))&&`${user.name} ${user.email}`.toLowerCase().includes(search.trim().toLowerCase()));function openNew(){setEditingId(null);setForm({name:'',email:'',password:'',role:'MANAGER'});setShowModal(true);setError('')}function openEdit(user){setEditingId(user.id);setForm({name:user.name,email:user.email,password:'',role:user.role});setShowModal(true);setError('')}async function save(event){event.preventDefault();setError('');setMessage('');try{if(editingId)await api(`/users/${editingId}`,{method:'PATCH',body:JSON.stringify({name:form.name,email:form.email,role:form.role})});else await api('/users',{method:'POST',body:JSON.stringify(form)});setShowModal(false);setMessage(editingId?'Account updated.':'User account created.');await load()}catch(e){setError(e.message)}}async function toggleActive(user){const active=Boolean(Number(user.active));if(active&&!confirm(`Deactivate ${user.name}'s account?`))return;setError('');setMessage('');try{await api(`/users/${user.id}`,{method:'PATCH',body:JSON.stringify({active:!active})});setMessage(`${user.name}'s account ${active?'deactivated':'activated'}.`);await load()}catch(e){setError(e.message)}}return <div className="users-page"><div className="admin-page-heading"><div><h1>User Accounts</h1><p>Manage staff access and user accounts.</p></div><button className="primary add-user-button" onClick={openNew}>＋ Add New User</button></div><div className="users-summary"><article><span>♙</span><div><small>Total Users</small><b>{counts.all}</b></div></article><article><span>♟</span><div><small>Admins</small><b>{counts.admins}</b></div></article><article><span>♙</span><div><small>Managers</small><b>{counts.managers}</b></div></article><article><span>●</span><div><small>Inactive</small><b>{counts.inactive}</b></div></article></div>{error&&<p className="error admin-page-message">{error}</p>}{message&&<p className="notice admin-page-message">{message}</p>}<section className="users-panel"><div className="users-toolbar"><div className="users-tabs">{[['ALL','All Users',counts.all],['ADMIN','Admins',counts.admins],['MANAGER','Managers',counts.managers],['INACTIVE','Inactive',counts.inactive]].map(([key,label,count])=><button key={key} className={filter===key?'active':''} onClick={()=>setFilter(key)}>{label} <b>{count}</b></button>)}</div><label className="admin-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search users..."/></label></div><div className="users-table-wrap"><table className="users-table"><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead><tbody>{loading?<tr><td colSpan="5" className="users-empty">Loading accounts…</td></tr>:filtered.length?filtered.map(user=><tr key={user.id}><td><div className="user-name-cell"><span>{user.name.slice(0,1).toUpperCase()}</span><b>{user.name}</b></div></td><td><span className={`user-role ${user.role.toLowerCase()}`}>{user.role==='ADMIN'?'Admin':'Manager'}</span></td><td>{user.email}</td><td><span className={`user-active ${Number(user.active)?'':'off'}`}>{Number(user.active)?'Active':'Inactive'}</span></td><td><button className="user-edit-button" onClick={()=>openEdit(user)} aria-label={`Edit ${user.name}`}>✎</button><button className="user-toggle-button" onClick={()=>toggleActive(user)} aria-label={`${Number(user.active)?'Deactivate':'Activate'} ${user.name}`}>{Number(user.active)?'⊖':'✓'}</button></td></tr>):<tr><td colSpan="5" className="users-empty">{search?'No users match your search.':'No accounts in this filter.'}</td></tr>}</tbody></table></div></section>{showModal&&<div className="modal admin-modal" role="dialog" aria-modal="true" aria-label={editingId?'Edit user account':'Add user account'}><form className="modal-card admin-form-card" onSubmit={save}><button type="button" className="close" onClick={()=>setShowModal(false)} aria-label="Close user form">✕</button><h2>{editingId?'Edit User Account':'Add New User'}</h2><p>{editingId?'Update account details and access role.':'Create an admin or manager account.'}</p><label>Full name<input autoFocus required value={form.name} onChange={event=>setForm({...form,name:event.target.value})}/></label><label>Email<input type="email" required value={form.email} onChange={event=>setForm({...form,email:event.target.value})}/></label>{!editingId&&<label>Temporary password<input type="password" minLength="8" required value={form.password} onChange={event=>setForm({...form,password:event.target.value})}/></label>}<label>Role<select value={form.role} onChange={event=>setForm({...form,role:event.target.value})}><option value="MANAGER">Manager</option><option value="ADMIN">Admin</option></select></label>{error&&<p className="error">{error}</p>}<button className="primary">{editingId?'Save Changes':'Create Account'}</button></form></div>}</div>}
 
 function CustomerOrderHistory({orders,money}){
@@ -127,16 +208,27 @@ function CustomerOrderHistory({orders,money}){
  </section>
 }
 
-function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
+function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,eligible}){
  const[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const request=data.payment_request;
  const bill=data.bill||{};
+ const isPaid=bill.payment_status==='PAID'||request?.status==='VERIFIED';
+ const paymentMethod=request?.method||bill.payment_method||'Not selected';
+ const paymentState=isPaid?'Payment verified':request?.status==='PROOF_UPLOADED'?'Proof uploaded · awaiting verification':request?.status==='REQUESTED'?'Awaiting cafe verification':'Payment pending';
+ const invoiceDate=data.session.started_at||bill.paid_at;
+ const invoiceOrders=[...orders].filter(order=>order.status!=='CANCELLED').sort((first,second)=>Number(first.id)-Number(second.id));
+ function printBill(format){
+  const printClass=format==='thermal'?'bill-print-thermal':'bill-print-a4';
+  document.body.classList.add(printClass);
+  try{window.print()}finally{document.body.classList.remove(printClass)}
+ }
  async function selectMethod(method){
   setBusy(true);setError('');setMessage('');
   try{
    await api(`/customer/session/${data.session.code}/payment-request`,{
     method:'POST',body:JSON.stringify({client_token:clientToken,method})
    });
+   if(method==='CASH'&&eligible)redirectToGoogleReview(data.session.id,reviewUrl);
    setMessage(method==='CASH'?'Cash selected. Please pay at the counter.':'UPI payment instructions are ready.');
    await onRefresh();
   }catch(requestError){setError(requestError.message)}
@@ -151,33 +243,50 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
   setBusy(true);setError('');setMessage('');
   try{
    await api(`/bills/${request.id}/payment-proof`,{method:'POST',body:form});
+   if(eligible)redirectToGoogleReview(data.session.id,reviewUrl);
    setMessage('Proof uploaded for review. The cafe must verify the payment in its bank or UPI app.');
    await onRefresh();
   }catch(requestError){setError(requestError.message)}
   finally{setBusy(false);event.target.value=''}
  }
- const choosePayment=!request||request.status==='AWAITING_METHOD'||request.status==='REJECTED';
+ const choosePayment=!isPaid&&(!request||request.status==='AWAITING_METHOD'||request.status==='REJECTED');
  return <section className="customer-final-bill">
   <div className="customer-final-bill-heading">
-   <div><small>FINAL BILL · {data.table.table_name}</small><h1>Your table bill</h1><p>Ordering is locked after the final bill request.</p></div>
-   <span className="customer-bill-lock">▣ Locked</span>
+   <div><small>FINAL BILL · {data.table.table_name}</small><h1>Your table bill</h1><p>One invoice for this entire table session.</p></div>
+   <div className="customer-bill-actions"><button type="button" className="customer-bill-download" onClick={()=>printBill('a4')} title="Choose Save as PDF in the print dialog">⇩ Download Bill (PDF)</button><button type="button" className="customer-bill-thermal" onClick={()=>printBill('thermal')}>▣ Print 80mm Slip</button></div>
   </div>
   {error&&<p className="error customer-payment-message" role="alert">{error}</p>}
   {message&&<p className="notice customer-payment-message" role="status">{message}</p>}
   {request?.status==='REJECTED'&&<p className="customer-payment-rejected">The cafe could not confirm the previous payment. Choose a method to try again.</p>}
-  <div className="customer-bill-layout">
-   <div className="customer-bill-orders">
-    <h2>Your orders</h2>
-    <CustomerOrderHistory orders={orders} money={money}/>
+  <article className="customer-bill-invoice" aria-label="Final table invoice">
+   <header className="customer-invoice-brand">
+    <div className="customer-invoice-mark">✦ THE ELEVENЕ ✦</div><h2>THE ELEVENЕ 11 CAFE</h2>
+    <div className="customer-invoice-tag">GOOD FOOD · GOOD MOOD</div>
+    <p>RH-11, Opp. Ryan International School, Ramchandrapura Chauraha,<br/>Vidhani, Jaipur, Rajasthan 302022<br/>Phone: 9256468048</p>
+   </header>
+   <div className="customer-invoice-heading"><h3>TAX INVOICE</h3><span className={`customer-invoice-status ${isPaid?'paid':'unpaid'}`}>{isPaid?'PAID':'UNPAID'}</span></div>
+   <div className="customer-invoice-meta">
+    <div><span>Date &amp; Time</span><b>{invoiceDate?new Date(invoiceDate).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'—'}</b></div>
+    <div><span>Table</span><b>{data.table.table_name}</b></div><div><span>Customer</span><b>Walk-in Customer</b></div>
+    <div><span>Cashier</span><b>The Elevene 11 Cafe</b></div>
    </div>
-   <aside className="customer-bill-summary">
-    <h2>Bill summary</h2>
+   <div className="customer-invoice-orders">{invoiceOrders.length?invoiceOrders.map((order,index)=><section className="customer-invoice-order" key={order.id}>
+    <div className="customer-invoice-slip"><span>SLIP NO.</span><strong>{String(index+1).padStart(2,'0')}</strong></div>
+    <div className="customer-invoice-table-wrap"><table className="customer-invoice-table"><thead><tr><th>ITEM</th><th className="num">QTY</th><th className="num">RATE</th><th className="num">AMOUNT</th></tr></thead><tbody>
+     {order.items.map((item,itemIndex)=><tr key={`${order.id}-${itemIndex}`}><td>{item.item_name}</td><td className="num">{item.quantity}</td><td className="num">{money(item.unit_price??(Number(item.quantity)?Number(item.line_total)/Number(item.quantity):item.line_total))}</td><td className="num">{money(item.line_total)}</td></tr>)}
+    </tbody></table></div>
+   </section>):<p className="customer-invoice-loading">Loading your order items…</p>}</div>
+   <div className="customer-invoice-totals">
     <div><span>Subtotal</span><b>{money(bill.subtotal)}</b></div>
+    <div><span>Discount</span><b>− {money(bill.discount)}</b></div>
     <div><span>Tax / GST</span><b>{money(bill.tax_amount)}</b></div>
-    {Number(bill.discount)>0&&<div><span>Discount</span><b>−{money(bill.discount)}</b></div>}
-    <footer><span>Total due</span><strong>{money(bill.grand_total)}</strong></footer>
-   </aside>
-  </div>
+    <div className="grand"><span>GRAND TOTAL</span><b>{money(bill.grand_total)}</b></div>
+   </div>
+   <div className="customer-invoice-payment"><span>Payment mode: <b>{paymentMethod}</b></span><span>Payment: <b>{paymentState}</b></span></div>
+   <footer className="customer-invoice-footer"><b>Thank You!</b><p>Thank you for dining with us. We hope to see you again.</p><p>Computer-generated bill. Please retain this invoice for your records.</p>
+    {isPaid&&reviewUrl&&<a className="customer-invoice-review" href={reviewUrl} target="_blank" rel="noopener noreferrer" onClick={()=>{if(eligible&&data.session.id)sessionStorage.setItem(googleReviewRedirectKey(data.session.id),'1')}}>★ Write a Google Review</a>}
+   </footer>
+  </article>
   {choosePayment?(
    <div className="customer-payment-choice">
     <div><h2>Select payment method</h2><p>Payment is confirmed by the cafe staff; screenshots do not count as verification.</p></div>
@@ -192,11 +301,11 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
    </div>
   ):(
    <div className="customer-payment-instructions">
-    <div className="customer-payment-heading"><div><h2>{request.method==='UPI'?'Pay by UPI':'Pay at the counter'}</h2><p>{request.method==='UPI'?'Use the QR or open your UPI app. The cafe will verify the credit manually.':'Tell the manager your table number and pay the bill in cash.'}</p></div><span className={`customer-payment-state ${request.status.toLowerCase()}`}>{request.status==='PROOF_UPLOADED'?'Proof uploaded':request.status==='VERIFIED'?'Verified':'Awaiting verification'}</span></div>
-    {request.method==='UPI'&&data.upi_qr&&<div className="customer-upi-payment"><img src={data.upi_qr} alt="Dynamic UPI payment QR"/><div><b>{money(bill.grand_total)}</b><span>Reference: {request.reference}</span><a className="primary" href={data.upi_link}>Pay with UPI app</a></div></div>}
-    {request.method==='UPI'&&!data.upi_qr&&<p className="customer-payment-rejected">UPI instructions are temporarily unavailable. Please contact the cafe manager.</p>}
-    {request.method==='UPI'&&request.status!=='VERIFIED'&&<label className="customer-proof-upload">Optional payment screenshot (not automatic verification)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadProof}/><small>JPG, PNG or WebP · up to 5 MB</small></label>}
-    {request.status==='VERIFIED'&&<p className="customer-payment-confirmed">Payment verified. The manager is closing this table session.</p>}
+    <div className="customer-payment-heading"><div><h2>{isPaid?'Payment confirmed':request.method==='UPI'?'Pay by UPI':'Pay at the counter'}</h2><p>{isPaid?'The manager verified payment. Your paid bill is ready to download.':request.method==='UPI'?'Use the QR or open your UPI app. The cafe will verify the credit manually.':'Tell the manager your table number and pay the bill in cash.'}</p></div><span className={`customer-payment-state ${isPaid?'verified':request.status.toLowerCase()}`}>{isPaid?'PAID':request.status==='PROOF_UPLOADED'?'Proof uploaded': 'Awaiting verification'}</span></div>
+    {!isPaid&&request.method==='UPI'&&data.upi_qr&&<div className="customer-upi-payment"><img src={data.upi_qr} alt="Dynamic UPI payment QR"/><div><b>{money(bill.grand_total)}</b><span>Reference: {request.reference}</span><a className="primary" href={data.upi_link}>Pay with UPI app</a></div></div>}
+    {!isPaid&&request.method==='UPI'&&!data.upi_qr&&<p className="customer-payment-rejected">UPI instructions are temporarily unavailable. Please contact the cafe manager.</p>}
+    {!isPaid&&request.method==='UPI'&&<label className="customer-proof-upload">Optional payment screenshot (not automatic verification)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={uploadProof}/><small>JPG, PNG or WebP · up to 5 MB</small></label>}
+    {isPaid&&<p className="customer-payment-confirmed">Payment verified by the cafe. You can download the PAID bill above.</p>}
    </div>
   )}
  </section>
@@ -222,16 +331,13 @@ function Customer(){
  const historyOrders=[...historyMap.values()];
  async function load(){try{const next=await api(`/customer/${token}`);setData(next);return next}catch(error){setMessage(error.message);return null}}
  useEffect(()=>{load();api('/settings/google-review').then(value=>setReview(value.url||''));},[token]);
- async function refreshSession(){if(!data?.session?.code)return;try{const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);setClosed(false);setEligible(!!value.client_ordered);setOrderHistory(value.orders||[]);setData(current=>current?{...current,session:{...current.session,status:value.session.status},bill:{...current.bill,...value.session},payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference}:null,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_configured:value.upi_configured}:current)}catch(error){if(error.message==='This customer session is closed'){setClosed(true);setOrderHistory([])}}}
+ async function refreshSession(){if(!data?.session?.code)return;try{const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);setClosed(false);setEligible(!!value.client_ordered);setOrderHistory(value.orders||[]);setData(current=>current?{...current,session:{...current.session,status:value.session.status,started_at:value.session.started_at},bill:{...current.bill,...value.session},payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference}:null,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_configured:value.upi_configured}:current)}catch(error){if(error.message==='This customer session is closed'){setClosed(true);setOrderHistory([])}}}
  useEffect(()=>{if(!data?.session?.code)return;refreshSession();const timer=setInterval(refreshSession,5000);return()=>clearInterval(timer)},[data?.session?.code]);
  useEffect(()=>{
   const sessionId=data?.session?.id;
   if(!sessionId||!eligible||!review||data?.payment_request?.status!=='VERIFIED'||data?.bill?.payment_status!=='PAID')return;
-  const redirectKey=`e11_google_review_${sessionId}`;
-  if(reviewRedirected.current||sessionStorage.getItem(redirectKey))return;
-  reviewRedirected.current=true;
-  sessionStorage.setItem(redirectKey,'1');
-  window.location.assign(review);
+  if(reviewRedirected.current||sessionStorage.getItem(googleReviewRedirectKey(sessionId)))return;
+  reviewRedirected.current=redirectToGoogleReview(sessionId,review);
  },[data?.bill?.payment_status,data?.payment_request?.status,data?.session?.id,eligible,review]);
  useEffect(()=>{
   if(!cartOpen)return;
@@ -255,13 +361,13 @@ function Customer(){
   }catch(error){setCartError(error.message)}
   finally{orderInFlight.current=false;setOrdering(false)}
  }
- async function requestBill(){if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}try{await api(`/customer/session/${data.session.code}/request-payment`,{method:'POST',body:JSON.stringify({client_token:clientToken})});setMessage('Final bill requested. Ordering is now locked.');await load();await refreshSession()}catch(error){setMessage(error.message)}}
- async function refreshCheckout(){await load();await refreshSession()}
+ async function requestBill(){if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}try{await api(`/customer/session/${data.session.code}/request-payment`,{method:'POST',body:JSON.stringify({client_token:clientToken})});setMessage('Final bill requested. Ordering is now locked.');await refreshSession()}catch(error){setMessage(error.message)}}
+ async function refreshCheckout(){await refreshSession()}
  if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed by the manager. Customer access to its orders and bill has ended.</p>{eligible&&review&&<a className="primary review-button" href={review} target="_blank" rel="noreferrer">★ Leave us a Google Review</a>}<div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, scan the table QR again to start a fresh session.</p><button className="secondary visit-button" onClick={()=>window.location.reload()}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
  if(!data)return <main className="customer"><img src="/logo.png" className="customer-logo"/><p>{message||'Loading menu…'}</p></main>;
  return <main className="customer customer-ordering">
-  <div className="customer-topbar"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><span className="pill green">{data.table.table_name} · {data.session.status==='PAYMENT_REQUESTED'?'Payment requested':'Session active'}</span></div>
-  {data.session.status==='PAYMENT_REQUESTED'?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout}/>:(
+  <div className="customer-topbar"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><span className="pill green">{data.table.table_name} · {data.session.status==='PAYMENT_REQUESTED'?'Payment requested':data.session.status==='CLOSED'?'Session closed':'Session active'}</span></div>
+  {['PAYMENT_REQUESTED','CLOSED'].includes(data.session.status)?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout} reviewUrl={review} eligible={eligible}/>:(
   <>
   <div className="customer-menu-intro"><div><small>FRESHLY PREPARED FOR YOU</small><h1>Our Menu</h1><p>Choose your favourites. Add more items anytime before checkout.</p></div><span className="customer-menu-mark" aria-hidden="true">✦</span></div>
   {message&&<div className="notice customer-message" role="status">{message}</div>}

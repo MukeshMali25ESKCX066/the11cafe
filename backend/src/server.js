@@ -655,18 +655,18 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
  }catch(e){await conn.rollback();res.status(400).json({error:e.message||'Could not place order'});}finally{conn.release();}
 });
 app.get('/api/customer/session/:code',async(req,res)=>{
- const [s]=await pool.query(`SELECT s.id,s.status,t.table_name,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,
+ const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,t.table_name,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.paid_at,
  pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference payment_reference
  FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
  LEFT JOIN payment_requests pr ON pr.session_id=s.id WHERE s.session_code=?`,[req.params.code]);
  if(!s.length)return res.status(404).json({error:'Session not found'});
- if(s[0].status==='CLOSED')return res.status(410).json({error:'This customer session is closed'});
  const clientToken=String(req.query.client_token||'');
  const [registered]=clientToken ? await pool.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[s[0].id,clientToken]) : [[]];
- const [orders]=registered.length ? await pool.query(`SELECT o.id,o.order_number,o.status,o.created_at,oi.item_name,oi.quantity,oi.line_total
+ if(s[0].status==='CLOSED'&&!registered.length)return res.status(410).json({error:'This customer session is closed'});
+ const [orders]=registered.length ? await pool.query(`SELECT o.id,o.order_number,o.status,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
  FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,[s[0].id]) : [[]];
  let upiLink=null,upiQr=null;
- if(s[0].requested_method==='UPI'&&s[0].payment_request_status!=='REJECTED'&&validUpiVpa(process.env.UPI_VPA)){
+ if(s[0].status!=='CLOSED'&&s[0].payment_status!=='PAID'&&s[0].requested_method==='UPI'&&s[0].payment_request_status!=='REJECTED'&&validUpiVpa(process.env.UPI_VPA)){
   upiLink=createUpiLink(s[0].payment_reference,s[0].grand_total,s[0].table_name);
   upiQr=await QRCode.toDataURL(upiLink,{width:260,margin:1});
  }
@@ -1149,7 +1149,7 @@ app.get('/api/settings/google-review/qr',...staff,async(_,res)=>{
 
 // Orders, kitchen workflow and session checkout
 app.get('/api/orders',...staff,async(_,res)=>{
- const [r]=await pool.query(`SELECT o.*,t.table_name,s.session_code,oi.item_name,oi.quantity,oi.line_total
+ const [r]=await pool.query(`SELECT o.*,t.table_name,s.session_code,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
  FROM orders o JOIN customer_sessions s ON s.id=o.session_id JOIN cafe_tables t ON t.id=s.table_id
  JOIN order_items oi ON oi.order_id=o.id WHERE s.status<>'CLOSED' ORDER BY o.created_at DESC,oi.id`);
  res.json(r);
