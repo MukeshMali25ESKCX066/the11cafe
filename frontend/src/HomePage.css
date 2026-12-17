@@ -29,3 +29,6 @@
 .eh-menu-state{text-align:center;padding:24px;color:#68746a;font-size:13px}
 .eh-menu-error{color:#a7352c}
 @media(max-width:620px){.eh-hero-order-link{left:7%;top:auto;bottom:14%;width:auto;height:auto;padding:12px 18px;border-radius:999px;background:var(--gold);color:#142014!important;font-size:12px;font-weight:700}.eh-live-menu-card{gap:10px;padding:10px}.eh-live-menu-card>img{width:88px;height:88px}.eh-live-menu-card h4{font-size:16px}}
+.eh-logo img{width:58px;height:58px;object-fit:cover;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #e8b93655}
+@media(max-width:850px){.eh-logo img{width:43px;height:43px}}
+@media(max-width:620px){.eh-logo img{width:48px;height:48px}}

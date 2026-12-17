@@ -111,7 +111,7 @@ export default function HomePage() {
 
   return <main className="elevene-site" ref={pageRef}>
     <header className="eh-topbar">
-      <a className="eh-logo" href="#home"><img src="/images/elevene11-logo.png" alt="The Elevene 11 Cafe logo"/><span>The Elevene 11 <i>Cafe</i><small>GOOD FOOD • GOOD MOOD</small></span></a>
+      <a className="eh-logo" href="#home"><img src="/images/cafe-logo.png" alt="The Elevene 11 Cafe logo"/><span>The Elevene 11 <i>Cafe</i><small>GOOD FOOD • GOOD MOOD</small></span></a>
       <nav><a href="#home">Home</a><a href="#menu">Menu⌄</a><a href="#about">About</a><a href="#gallery">Gallery</a><a href="#location">Location</a><a href="#contact">Contact</a></nav>
       <a className="eh-nav-order" href="#full-menu">Explore Menu ↗</a>
     </header>
@@ -173,7 +173,7 @@ export default function HomePage() {
     </section>
 
     <footer className="eh-footer">
-      <div className="eh-footer-main"><a className="eh-logo" href="#home"><img src="/images/elevene11-logo.png" alt="Cafe logo"/><span>The Elevene 11 <i>Cafe</i><small>GOOD FOOD • GOOD MOOD</small></span></a><p>{ADDRESS}</p><div className="eh-footer-phones"><a href="tel:9256468048">Owner: 9256468048</a><a href="tel:7357548523">Website & Software: 7357548523</a></div></div>
+      <div className="eh-footer-main"><a className="eh-logo" href="#home"><img src="/images/cafe-logo.png" alt="The Elevene 11 Cafe logo"/><span>The Elevene 11 <i>Cafe</i><small>GOOD FOOD • GOOD MOOD</small></span></a><p>{ADDRESS}</p><div className="eh-footer-phones"><a href="tel:9256468048">Owner: 9256468048</a><a href="tel:7357548523">Website & Software: 7357548523</a></div></div>
       <div className="eh-footer-bottom"><span>© {new Date().getFullYear()} The Elevene 11 Cafe. All rights reserved.</span><span>Built with ♥ for good food & good mood.</span></div>
     </footer>
     <a className="eh-whatsapp-button" href="https://wa.me/919256468048" target="_blank" rel="noopener noreferrer" aria-label="Chat with the cafe owner on WhatsApp">
