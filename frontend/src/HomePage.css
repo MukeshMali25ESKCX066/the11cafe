@@ -10,3 +10,22 @@
 .eh-whatsapp-button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 .eh-whatsapp-button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 @media(max-width:620px){.eh-whatsapp-button{right:16px;bottom:16px;padding:12px 15px;font-size:12px}}
+.eh-hero-art{position:relative}
+.eh-hero-order-link{position:absolute;left:10.4%;top:53.4%;width:12.4%;height:8%;z-index:2;display:grid;place-items:center;overflow:hidden;color:transparent!important;font-size:1px}
+.eh-hero-order-link:focus-visible{color:#142014!important;font-size:11px;background:var(--gold);border-radius:999px;outline:3px solid #fff;outline-offset:3px}
+.eh-live-menu{background:#f2e9d2;scroll-margin-top:90px}
+.eh-live-menu-groups{display:grid;gap:34px;max-width:1100px;margin:0 auto}
+.eh-live-menu-group{scroll-margin-top:100px}
+.eh-live-menu-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:15px}
+.eh-live-menu-heading h3{margin:0;font:500 27px 'Playfair Display',serif;color:#193522}
+.eh-live-menu-heading span{font-size:11px;color:#758075}
+.eh-live-menu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.eh-live-menu-card{display:flex;align-items:center;gap:14px;padding:12px;background:#fffaf0;border:1px solid #1a3b2412;border-radius:13px;box-shadow:0 7px 22px #192c1b12}
+.eh-live-menu-card>img{width:104px;height:104px;flex:0 0 auto;object-fit:cover;border-radius:9px}
+.eh-live-menu-card>div{min-width:0}
+.eh-live-menu-card h4{margin:0 0 6px;font:500 18px 'Playfair Display',serif;color:#1b3021}
+.eh-live-menu-card p{margin:0 0 8px;font-size:11px;line-height:1.5;color:#758075}
+.eh-live-menu-card strong{font-size:13px;color:#956e12}
+.eh-menu-state{text-align:center;padding:24px;color:#68746a;font-size:13px}
+.eh-menu-error{color:#a7352c}
+@media(max-width:620px){.eh-hero-order-link{left:7%;top:auto;bottom:14%;width:auto;height:auto;padding:12px 18px;border-radius:999px;background:var(--gold);color:#142014!important;font-size:12px;font-weight:700}.eh-live-menu-card{gap:10px;padding:10px}.eh-live-menu-card>img{width:88px;height:88px}.eh-live-menu-card h4{font-size:16px}}

@@ -202,6 +202,19 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
  }finally{conn.release();}
 });
 
+// Public homepage menu. Customers only see items that are currently available.
+app.get('/api/public/menu',async(_,res)=>{
+ try{
+  const [items]=await pool.query(`SELECT m.id,m.name,m.description,m.price,m.image_url,c.name category
+   FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id
+   WHERE m.available=1 ORDER BY c.name,m.name`);
+  res.json(items);
+ }catch(error){
+  console.error('Public homepage menu failed:',error);
+  res.status(500).json({error:'Could not load the menu'});
+ }
+});
+
 // Menu management
 app.get('/api/menu/categories',...staff,async(_,res)=>{
  const [rows]=await pool.query(`SELECT c.id,c.name,c.active,COUNT(m.id) item_count FROM menu_categories c

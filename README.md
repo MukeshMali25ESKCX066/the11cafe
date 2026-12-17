@@ -3,7 +3,7 @@
 A full-stack cafe website and management system. The public cafe homepage opens at `/`; staff can access the protected dashboard after signing in at `/login`. The included circular logo is in `frontend/public/logo.png`.
 
 ## Included
-- Public cafe homepage at `/` with the supplied website's imagery and animations
+- Public cafe homepage at `/` with the supplied website's imagery, animations and live dashboard-synced menu
 - Floating WhatsApp contact button for the cafe owner
 - Staff dashboard stays protected; sign-in is available only at `/login`
 - Admin and Manager roles only
