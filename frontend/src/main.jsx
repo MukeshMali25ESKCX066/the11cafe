@@ -13,7 +13,6 @@ import'./admin-pages.css';
 import Security from './Security.jsx';
 import BillingSessions from './BillingSessions.jsx';
 import CustomerManagement from './CustomerManagement.jsx';
-const HomePage=React.lazy(()=>import('./HomePage.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
 const socketUrl=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:window.location.origin;
@@ -585,5 +584,6 @@ function DailyHistory(){
  </div>
 }
 
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<React.Suspense fallback={null}><HomePage/></React.Suspense>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function CafeHomepage(){useEffect(()=>{const previousTitle=document.title;document.title='The Eleven 11 Cafe | Sip. Bite. Repeat.';return()=>{document.title=previousTitle}},[]);return <iframe title="The Eleven 11 Cafe homepage" src="/homepage/index.html" allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);
