@@ -53,6 +53,12 @@ Run `npm run seed:homepage-menu -- --dry-run` to validate the catalog and image 
 
 Backend runs at `http://localhost:5000`. Change the default seeded passwords immediately after first login. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
 
+## Smart Menu Importer
+
+From **Dashboard → Menu → Smart Import**, upload one `.xlsx` or `.csv` file, a `.zip` containing exactly one spreadsheet plus its product photos, or a folder containing one spreadsheet and the photos. The sheet needs **Name**, **Category**, and **Price** columns; **Short Description** is required before publishing, and **Image** is optional when photos can be matched by item name. Photos must be JPG, PNG, or WebP and no larger than 5 MB each.
+
+Review the matched image and all five menu fields before publishing. Missing fields or photos block publishing until those rows are completed or excluded; duplicate existing items default to **Skip** and can be changed to **Update**. New categories are created on confirmation. The importer accepts up to 100 items per batch. Import History supports admin rollback: added items are taken out of stock and updated items are restored only if they have not changed since import.
+
 `npm start` runs the idempotent database migration before starting the API. For local development with `npm run dev`, run `npm run migrate` first.
 
 ### 3. Frontend

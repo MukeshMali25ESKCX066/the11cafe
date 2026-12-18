@@ -33,3 +33,15 @@ export function validateSessionSettlement({ grandTotal, paidAmount, customerId, 
   }
   return { total, paid, amountDue };
 }
+
+export function isZeroBalanceSession({ grandTotal, paidAmount, amountDue }) {
+  const total = Number(grandTotal);
+  const paid = Number(paidAmount);
+  const due = Number(amountDue);
+  return Number.isFinite(total)
+    && Number.isFinite(paid)
+    && Number.isFinite(due)
+    && total === 0
+    && paid === 0
+    && due === 0;
+}

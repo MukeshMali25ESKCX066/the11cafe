@@ -19,9 +19,16 @@ import {createUpiLink, validUpiReference, validUpiVpa} from './upi-payment.js';
 import {
  MAX_NOTIFICATION_REMINDERS,
  NOTIFICATION_REMINDER_INTERVAL_SECONDS,
+ isZeroBalanceSession,
  nextNotificationReminder,
  validateSessionSettlement
 } from './notification-domain.js';
+import {
+ hasValidImageSignature,
+ imageExtensionForMime,
+ normalizeMenuImportRows,
+ normalizeMenuName
+} from './menu-import-domain.js';
 import {
  createSessionToken, signChallengeToken, verifyChallengeToken, requestDevice,
  requireAuth, allowRoles
@@ -143,6 +150,41 @@ function parsePaymentProof(req,res,next){
   if(error)return res.status(400).json({error:error.message||'Payment proof upload failed'});
   next();
  });
+}
+const menuImportImageUpload=multer({
+ storage:multer.memoryStorage(),
+ limits:{fileSize:5*1024*1024,files:100,fields:2,fieldSize:1024*1024},
+ fileFilter:(_req,file,callback)=>{
+  if(!imageExtensions[file.mimetype])return callback(new Error('Menu photos must be JPG, PNG or WebP images'));
+  callback(null,true);
+ }
+});
+function parseMenuImportImages(req,res,next){
+ menuImportImageUpload.array('images',100)(req,res,error=>{
+  if(error)return res.status(400).json({error:error.message||'Menu photos could not be uploaded'});
+  next();
+ });
+}
+function menuImportSnapshot(item){
+ return {
+  name:String(item.name),
+  description:String(item.description||''),
+  category_id:item.category_id==null?null:Number(item.category_id),
+  price:Number(Number(item.price).toFixed(2)),
+  image_url:item.image_url||null,
+  available:Number(item.available)
+ };
+}
+function parseMenuImportSnapshot(value){
+ return typeof value==='string'?JSON.parse(value):value;
+}
+function sameMenuImportSnapshot(item,snapshot){
+ return item.name===snapshot.name
+  &&String(item.description||'')===String(snapshot.description||'')
+  &&(item.category_id==null?null:Number(item.category_id))===(snapshot.category_id==null?null:Number(snapshot.category_id))
+  &&Number(item.price).toFixed(2)===Number(snapshot.price).toFixed(2)
+  &&(item.image_url||null)===(snapshot.image_url||null)
+  &&Number(item.available)===Number(snapshot.available);
 }
 app.use('/api/auth/login', rateLimit({windowMs:15*60*1000,limit:20}));
 const admin = [requireAuth,allowRoles('ADMIN')];
@@ -1138,6 +1180,13 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
    : (await conn.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[session.id]))[0][0];
   if(!bill){await conn.rollback();transaction=false;return res.status(404).json({error:'Bill not found for this session'});}
   if(bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
+  if(Number(bill.grand_total)===0){
+   await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[session.id]);
+   const notification=await createSessionEndNotification(conn,session.id);
+   await conn.commit();transaction=false;
+   publishStaffNotification(notification);
+   return res.json({ok:true,message:'No payment is due. The cafe can close this session.',total:0});
+  }
   let [[paymentRequest]]=await conn.query('SELECT id,reference,status FROM payment_requests WHERE session_id=? FOR UPDATE',[session.id]);
   if(!paymentRequest){
    const reference=crypto.randomUUID();
@@ -1997,7 +2046,8 @@ app.post('/api/admin/sessions/:id/close',...khataStaff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.payment_status,b.customer_id,b.cafe_id,p.status payment_request_status
+   `SELECT s.status session_status,b.payment_status,b.customer_id,b.cafe_id,b.grand_total,b.paid_amount,b.amount_due,
+    p.status payment_request_status
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
     LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
    [sessionId,req.user.cafe_id]
@@ -2008,12 +2058,18 @@ app.post('/api/admin/sessions/:id/close',...khataStaff,async(req,res)=>{
   const verifiedPayment=session.payment_status==='PAID'&&session.payment_request_status==='VERIFIED';
   const transferredToKhata=['DUE','PARTIAL'].includes(session.payment_status)
    &&session.payment_request_status==='DUE'&&Number(session.customer_id)>0;
-  if(session.session_status!=='PAYMENT_REQUESTED'||(!verifiedPayment&&!transferredToKhata)){
+  const zeroBalance=isZeroBalanceSession({
+   grandTotal:session.grand_total,
+   paidAmount:session.paid_amount,
+   amountDue:session.amount_due
+  });
+  const canCloseZeroBalance=zeroBalance&&['ACTIVE','PAYMENT_REQUESTED'].includes(session.session_status);
+  if(!canCloseZeroBalance&&(session.session_status!=='PAYMENT_REQUESTED'||(!verifiedPayment&&!transferredToKhata))){
    await conn.rollback();transaction=false;return res.status(409).json({error:'Verify the payment or transfer the bill to Khata before closing this table session'});
   }
   await conn.query(
-   "UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=? WHERE id=? AND status='PAYMENT_REQUESTED'",
-   [req.user.id,sessionId]
+   'UPDATE customer_sessions SET status=\'CLOSED\',ended_at=NOW(),closed_by=? WHERE id=? AND status=?',
+   [req.user.id,sessionId,session.session_status]
   );
   const resolvedNotifications=await resolveStaffNotifications(conn,{
    cafeId:Number(session.cafe_id),
@@ -2151,6 +2207,226 @@ app.delete('/api/menu/:id',...staff,async(req,res)=>{
  const [result]=await pool.query('DELETE FROM menu_items WHERE id=?',[id]);if(!result.affectedRows)return res.status(404).json({error:'Menu item not found'});res.json({ok:true});
 });
 
+app.get('/api/menu/imports',...staff,async(_,res)=>{
+ const [rows]=await pool.query(
+  `SELECT b.id,b.source_name,b.status,b.created_at,u.name imported_by,
+   COALESCE(SUM(e.operation='INSERTED'),0) inserted,
+   COALESCE(SUM(e.operation='UPDATED'),0) updated
+   FROM menu_import_batches b JOIN users u ON u.id=b.created_by
+   LEFT JOIN menu_import_entries e ON e.batch_id=b.id
+   GROUP BY b.id,u.name ORDER BY b.id DESC LIMIT 50`
+ );
+ res.json(rows);
+});
+
+app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
+ let rows;
+ try{
+  rows=normalizeMenuImportRows(JSON.parse(String(req.body.rows||'')),req.files?.length||0);
+  if(req.files.some(file=>!hasValidImageSignature(file.buffer,file.mimetype))){
+   return res.status(400).json({error:'A menu photo is not a valid JPG, PNG or WebP image'});
+  }
+ }catch(error){
+  return res.status(400).json({error:error.message||'Menu import data is invalid'});
+ }
+
+ const savedFiles=[];
+ let conn;
+ let transaction=false;
+ let committed=false;
+ try{
+  const imagePaths=[];
+  for(const file of req.files){
+   const filename=`${crypto.randomUUID()}${imageExtensionForMime(file.mimetype)}`;
+   await fs.promises.writeFile(path.join(uploadDirectory,filename),file.buffer,{flag:'wx'});
+   savedFiles.push(path.join(uploadDirectory,filename));
+   imagePaths.push(`/uploads/${filename}`);
+  }
+
+  conn=await pool.getConnection();
+  await conn.beginTransaction();transaction=true;
+  const [categoryRows]=await conn.query('SELECT id,name FROM menu_categories FOR UPDATE');
+  const categoryByName=new Map(categoryRows.map(category=>[normalizeMenuName(category.name),Number(category.id)]));
+  const createdCategories=[];
+  for(const row of rows){
+   const key=normalizeMenuName(row.category);
+   if(categoryByName.has(key))continue;
+   const [created]=await conn.query('INSERT INTO menu_categories(name) VALUES(?)',[row.category]);
+   const categoryId=Number(created.insertId);
+   categoryByName.set(key,categoryId);
+   createdCategories.push(categoryId);
+  }
+
+  const [existingItems]=await conn.query(
+   'SELECT id,name,category_id,description,price,image_url,available FROM menu_items FOR UPDATE'
+  );
+  const existingByName=new Map();
+  for(const item of existingItems){
+   const key=normalizeMenuName(item.name);
+   const matches=existingByName.get(key)||[];
+   matches.push(item);
+   existingByName.set(key,matches);
+  }
+  for(const row of rows){
+   const matches=existingByName.get(normalizeMenuName(row.name))||[];
+   if(row.action==='insert'&&matches.length){
+    const error=new Error(`“${row.name}” already exists. Choose Update or Skip in the preview.`);
+    error.statusCode=409;
+    throw error;
+   }
+   if(row.action==='update'&&!matches.some(item=>Number(item.id)===row.duplicateId)){
+    const error=new Error(`The existing menu item for “${row.name}” changed. Refresh the preview and try again.`);
+    error.statusCode=409;
+    throw error;
+   }
+  }
+
+  const [batchResult]=await conn.query(
+   'INSERT INTO menu_import_batches(created_by,source_name,created_categories_json) VALUES(?,?,?)',
+   [req.user.id,String(req.body.source_name||'').trim().slice(0,255)||null,JSON.stringify(createdCategories)]
+  );
+  const batchId=Number(batchResult.insertId);
+  let inserted=0;
+  let updated=0;
+  for(const row of rows){
+   const categoryId=categoryByName.get(normalizeMenuName(row.category));
+   const imageUrl=imagePaths[row.imageIndex];
+   if(row.action==='update'){
+    const existing=(existingByName.get(normalizeMenuName(row.name))||[])
+     .find(item=>Number(item.id)===row.duplicateId);
+    const before=menuImportSnapshot(existing);
+    await conn.query(
+     'UPDATE menu_items SET category_id=?,name=?,description=?,price=?,image_url=? WHERE id=?',
+     [categoryId,row.name,row.description,row.price,imageUrl,row.duplicateId]
+    );
+    const after=menuImportSnapshot({
+     ...existing,category_id:categoryId,name:row.name,description:row.description,
+     price:row.price,image_url:imageUrl
+    });
+    await conn.query(
+     'INSERT INTO menu_import_entries(batch_id,menu_item_id,operation,before_json,after_json,image_path) VALUES(?,?,?,?,?,?)',
+     [batchId,row.duplicateId,'UPDATED',JSON.stringify(before),JSON.stringify(after),imageUrl]
+    );
+    updated+=1;
+   }else{
+    const [created]=await conn.query(
+     'INSERT INTO menu_items(category_id,name,description,price,image_url) VALUES(?,?,?,?,?)',
+     [categoryId,row.name,row.description,row.price,imageUrl]
+    );
+    const itemId=Number(created.insertId);
+    const after=menuImportSnapshot({
+     id:itemId,category_id:categoryId,name:row.name,description:row.description,
+     price:row.price,image_url:imageUrl,available:1
+    });
+    await conn.query(
+     'INSERT INTO menu_import_entries(batch_id,menu_item_id,operation,before_json,after_json,image_path) VALUES(?,?,\'INSERTED\',NULL,?,?)',
+     [batchId,itemId,JSON.stringify(after),imageUrl]
+    );
+    inserted+=1;
+   }
+  }
+  await conn.commit();transaction=false;committed=true;
+  res.status(201).json({ok:true,batch_id:batchId,inserted,updated});
+ }catch(error){
+  if(transaction){
+   try{await conn.rollback()}catch(rollbackError){console.error('Menu import rollback failed:',rollbackError);}
+  }
+  if(!committed){
+   await Promise.all(savedFiles.map(file=>fs.promises.unlink(file).catch(unlinkError=>{
+    if(unlinkError.code!=='ENOENT')console.error('Uncommitted menu import image cleanup failed:',unlinkError);
+   })));
+  }
+  if(error.statusCode===409)return res.status(409).json({error:error.message});
+  console.error('Menu import failed:',error);
+  res.status(500).json({error:'Menu import could not be completed'});
+ }finally{
+  if(conn)conn.release();
+ }
+});
+
+app.post('/api/menu/imports/:id/rollback',...admin,async(req,res)=>{
+ const batchId=Number(req.params.id);
+ if(!Number.isSafeInteger(batchId)||batchId<1)return res.status(400).json({error:'Invalid menu import ID'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ const replacedImages=[];
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[batch]]=await conn.query(
+   "SELECT id,status,created_categories_json FROM menu_import_batches WHERE id=? FOR UPDATE",
+   [batchId]
+  );
+  if(!batch){await conn.rollback();transaction=false;return res.status(404).json({error:'Menu import not found'});}
+  if(batch.status!=='IMPORTED'){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'This menu import has already been rolled back'});
+  }
+  const [entries]=await conn.query(
+   'SELECT id,menu_item_id,operation,before_json,after_json,image_path FROM menu_import_entries WHERE batch_id=? ORDER BY id FOR UPDATE',
+   [batchId]
+  );
+  const snapshots=[];
+  for(const entry of entries){
+   if(!entry.menu_item_id){
+    const error=new Error('An imported menu item was deleted; rollback cannot safely continue.');
+    error.statusCode=409;
+    throw error;
+   }
+   const [[item]]=await conn.query(
+    'SELECT id,name,category_id,description,price,image_url,available FROM menu_items WHERE id=? FOR UPDATE',
+    [entry.menu_item_id]
+   );
+   const after=parseMenuImportSnapshot(entry.after_json);
+   if(!item||!sameMenuImportSnapshot(item,after)){
+    const error=new Error('A menu item changed after this import. Reconcile those items before rolling back.');
+    error.statusCode=409;
+    throw error;
+   }
+   snapshots.push({entry,item,before:entry.before_json?parseMenuImportSnapshot(entry.before_json):null});
+  }
+
+  let restored=0;
+  let deactivated=0;
+  for(const {entry,item,before} of snapshots){
+   if(entry.operation==='INSERTED'){
+    await conn.query('UPDATE menu_items SET available=0 WHERE id=?',[item.id]);
+    deactivated+=1;
+   }else{
+    await conn.query(
+     'UPDATE menu_items SET name=?,category_id=?,description=?,price=?,image_url=?,available=? WHERE id=?',
+     [before.name,before.category_id,before.description,before.price,before.image_url,before.available,item.id]
+    );
+    replacedImages.push(entry.image_path);
+    restored+=1;
+   }
+  }
+  let createdCategories=[];
+  try{createdCategories=JSON.parse(batch.created_categories_json||'[]');}
+  catch{throw new Error('Stored category history is invalid; rollback was cancelled.');}
+  for(const categoryId of createdCategories){
+   const [[usage]]=await conn.query('SELECT COUNT(*) count FROM menu_items WHERE category_id=?',[categoryId]);
+   if(!Number(usage.count))await conn.query('DELETE FROM menu_categories WHERE id=?',[categoryId]);
+  }
+  await conn.query("UPDATE menu_import_batches SET status='ROLLED_BACK',rolled_back_at=NOW() WHERE id=?",[batchId]);
+  await conn.commit();transaction=false;
+
+  for(const imagePath of new Set(replacedImages)){
+   if(!String(imagePath).startsWith('/uploads/'))continue;
+   const [[usage]]=await pool.query('SELECT COUNT(*) count FROM menu_items WHERE image_url=?',[imagePath]);
+   if(Number(usage.count))continue;
+   const imageFile=path.join(uploadDirectory,path.basename(imagePath));
+   try{await fs.promises.unlink(imageFile);}
+   catch(error){if(error.code!=='ENOENT')console.error('Rolled-back menu image cleanup failed:',error);}
+  }
+  res.json({ok:true,restored,deactivated});
+ }catch(error){
+  if(transaction){
+   try{await conn.rollback()}catch(rollbackError){console.error('Menu import rollback transaction failed:',rollbackError);}
+  }
+  if(error.statusCode===409)return res.status(409).json({error:error.message});
+  console.error('Menu import history rollback failed:',error);
+  res.status(500).json({error:'Menu import could not be rolled back'});
+ }finally{conn.release();}
+});
 
 // Cafe payment and Google review settings.
 app.get('/api/admin/payments/upi-config',...admin,async(req,res)=>{
@@ -2514,6 +2790,13 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
    ? await prepareFinalBill(conn,sessionId)
    : (await conn.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[sessionId]))[0][0];
   if(!bill||bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
+  if(Number(bill.grand_total)===0){
+   await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[sessionId]);
+   const notification=await createSessionEndNotification(conn,sessionId);
+   await conn.commit();transaction=false;
+   publishStaffNotification(notification);
+   return res.json({ok:true,message:'No payment is due. The cafe can close this session.',total:0});
+  }
   const [[request]]=await conn.query('SELECT id FROM payment_requests WHERE session_id=? FOR UPDATE',[sessionId]);
   if(!request)await conn.query(
    "INSERT INTO payment_requests(session_id,status,reference) VALUES(?,'AWAITING_METHOD',?)",
@@ -2532,14 +2815,15 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
 app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
  const paymentMethod=String(req.body?.payment_method||'').toUpperCase();
  const paidAmount=Number(req.body?.paid_amount);
- if(!['CASH','UPI'].includes(paymentMethod)||!Number.isFinite(paidAmount)||paidAmount<0)return res.status(400).json({error:'Enter the verified payment method and amount'});
+ if(!Number.isFinite(paidAmount)||paidAmount<0||(paidAmount!==0&&!['CASH','UPI'].includes(paymentMethod)))return res.status(400).json({error:'Enter the verified payment method and amount'});
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.grand_total,b.payment_status,b.payment_method,b.cafe_id,p.status payment_request_status
+   `SELECT s.status session_status,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,b.payment_method,b.cafe_id,
+    p.status payment_request_status
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
    [req.params.id,req.user.cafe_id]
@@ -2547,6 +2831,26 @@ app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
   const session=sessions[0];
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
   if(session.session_status==='CLOSED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Session already closed'});}
+  if(isZeroBalanceSession({
+   grandTotal:session.grand_total,
+   paidAmount:session.paid_amount,
+   amountDue:session.amount_due
+  })&&['ACTIVE','PAYMENT_REQUESTED'].includes(session.session_status)){
+   await conn.query(
+    'UPDATE customer_sessions SET status=\'CLOSED\',ended_at=NOW(),closed_by=? WHERE id=? AND status=?',
+    [req.user.id,req.params.id,session.session_status]
+   );
+   const resolvedNotifications=await resolveStaffNotifications(conn,{
+    cafeId:Number(session.cafe_id),
+    sessionId:Number(req.params.id),
+    types:['SESSION_END_REQUESTED']
+   });
+   await conn.commit();transaction=false;
+   publishNotificationChanges('notification:resolved',resolvedNotifications);
+   io.to(`staff:${Number(session.cafe_id)}`).emit('session:ended',{session_id:Number(req.params.id)});
+   res.json({ok:true,final_total:0});
+   return;
+  }
   if(session.payment_request_status!=='VERIFIED'||session.payment_status!=='PAID'){
    await conn.rollback();transaction=false;return res.status(409).json({error:'Verify payment from Live Billing before closing this table'});
   }

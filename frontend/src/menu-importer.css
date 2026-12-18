@@ -1,0 +1,60 @@
+.menu-import-page{display:grid;gap:16px;max-width:1500px;color:#153f34}
+.menu-import-heading,.menu-import-preview-heading,.menu-import-upload-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.menu-import-heading h1{margin:8px 0 4px;color:#103f32;font:800 26px Manrope}
+.menu-import-heading p,.menu-import-preview-heading p,.menu-import-upload-heading p,.menu-import-history>div p{margin:0;color:#6b8278;font-size:12px}
+.menu-import-back{color:#17664d;font-size:11px;font-weight:800;text-decoration:none}
+.menu-import-badge{padding:9px 12px;border:1px solid #d5e9dd;border-radius:20px;background:#eaf7ef;color:#176443;font-size:9px;font-weight:800;letter-spacing:.7px;white-space:nowrap}
+.menu-import-upload,.menu-import-preview,.menu-import-history{display:grid;gap:13px;padding:17px;border:1px solid #e1ece5;border-radius:16px;background:#fff;box-shadow:0 6px 20px #174f4308}
+.menu-import-upload-heading small,.menu-import-preview-heading small,.menu-import-history>div>small{color:#438069;font-size:9px;font-weight:800;letter-spacing:1px}
+.menu-import-upload-heading h2,.menu-import-preview-heading h2,.menu-import-history h2{margin:3px 0 5px;color:#173f34;font:800 17px Manrope}
+.menu-import-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.menu-import-option{position:relative;display:grid;gap:5px;min-height:110px;padding:14px;border:1px dashed #b9d8c5;border-radius:13px;background:linear-gradient(145deg,#f7fcf8,#eef8f1);cursor:pointer}
+.menu-import-option:hover{border-color:#16845c;background:#eef9f2}
+.menu-import-option>span{color:#08794f;font-size:23px}
+.menu-import-option>b{color:#173f34;font-size:12px}
+.menu-import-option>small{color:#71857c;font-size:10px}
+.menu-import-option input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.menu-import-upload-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.menu-import-upload-footer p{margin:0;color:#71857c;font-size:10px;line-height:1.55}
+.menu-import-upload-footer p b{color:#355b49}
+.menu-import-add-photos{position:relative;overflow:hidden;padding:9px 12px;border:1px solid #d7e8dd;border-radius:9px;background:#f7fbf8;color:#17583e;font-size:10px;font-weight:800;white-space:nowrap;cursor:pointer}
+.menu-import-add-photos input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.menu-import-loading,.menu-import-message{margin:0;padding:10px 12px;border-radius:10px;font-size:12px}
+.menu-import-message.error{background:#fff0ee;color:#a33b32}
+.menu-import-message.success{background:#e8f7ed;color:#176043}
+.menu-import-clear{padding:8px 10px;border:1px solid #dfeae3;border-radius:9px;background:#fff;color:#35584a;font-size:10px}
+.menu-import-table-wrap{overflow:auto;border:1px solid #e7efea;border-radius:11px}
+.menu-import-table{width:100%;min-width:1050px;border-collapse:collapse}
+.menu-import-table th{padding:10px 8px;background:#f1f8f3;color:#4a6658;font-size:9px;text-align:left;white-space:nowrap}
+.menu-import-table td{position:relative;padding:8px;border-top:1px solid #edf2ef;vertical-align:top}
+.menu-import-table tr.has-issue{background:#fffaf0}
+.menu-import-table td>input,.menu-import-table td>textarea,.menu-import-table td>label>select,.menu-import-image-cell select{width:100%;padding:7px;border:1px solid #dfe8e2;border-radius:7px;background:#fff;color:#263e32;font-family:inherit;font-size:10px;font-weight:500}
+.menu-import-table td>textarea{min-height:45px;resize:vertical}
+.menu-import-image-cell{display:grid;justify-items:start;gap:6px;width:150px}
+.menu-import-image-cell img{width:54px;height:54px;border-radius:8px;object-fit:cover;object-position:center;background:#f0f5f1}
+.menu-import-no-image{display:grid;place-items:center;width:54px;height:54px;border-radius:8px;background:#f4f6f4;color:#9a6c38;font-size:8px}
+.menu-import-include{display:flex;align-items:center;gap:5px;color:#506a5c;font-size:9px}
+.menu-import-draft-note{display:block;margin-top:4px;color:#a36a26;font-size:8px;line-height:1.35}
+.menu-import-duplicate{display:grid;gap:4px;color:#8a6324;font-size:9px}
+.menu-import-duplicate>span{color:#486151}
+.menu-import-new{color:#178050;font-size:9px;font-weight:800}
+.menu-import-warning{color:#a46b1f;font-size:9px;line-height:1.4}
+.menu-import-row-issue{color:#9e5923;font-size:9px}
+.menu-import-confirm-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.menu-import-confirm-row>div{display:grid;gap:3px}
+.menu-import-confirm-row>div>b{color:#176043;font-size:12px}
+.menu-import-confirm-row>div>span{color:#8f6430;font-size:10px}
+.menu-import-confirm-row button{min-height:40px;padding:9px 15px}
+.menu-import-history{align-items:start}
+.menu-import-history-list{display:grid;width:100%;gap:8px}
+.menu-import-history-list article{display:flex;align-items:center;gap:12px;padding:10px;border:1px solid #e5eee8;border-radius:10px;background:#fbfdfb}
+.menu-import-history-list article>div{display:grid;flex:1;gap:3px;min-width:0}
+.menu-import-history-list article b{color:#183f32;font-size:11px}
+.menu-import-history-list article span,.menu-import-history-list article small{color:#71857c;font-size:9px}
+.menu-import-status{padding:5px 8px;border-radius:14px;background:#e6f4ea;color:#176043!important;font-size:8px!important;font-weight:800}
+.menu-import-status.rolled_back{background:#f2eee7;color:#7a6244!important}
+.menu-import-history-list button{padding:7px 10px;border:1px solid #d8e6dd;border-radius:8px;background:#fff;color:#35584a;font-size:9px}
+.menu-import-history-list button:disabled{opacity:.45;cursor:not-allowed}
+.menu-import-empty{margin:0;color:#74867d;font-size:11px}
+@media(max-width:850px){.menu-import-options{grid-template-columns:1fr}.menu-import-option{min-height:88px}.menu-import-upload-footer{align-items:flex-start;flex-direction:column}.menu-import-history-list article{flex-wrap:wrap}.menu-import-history-list article>div{flex-basis:100%}}
+@media(max-width:560px){.menu-import-heading{align-items:flex-start;flex-direction:column}.menu-import-heading h1{font-size:22px}.menu-import-preview-heading{align-items:flex-start}.menu-import-upload,.menu-import-preview,.menu-import-history{padding:12px}.menu-import-confirm-row{align-items:stretch;flex-direction:column}.menu-import-confirm-row button{width:100%}}

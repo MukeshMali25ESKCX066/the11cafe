@@ -105,6 +105,30 @@ CREATE TABLE IF NOT EXISTS menu_items (
  FOREIGN KEY (category_id) REFERENCES menu_categories(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS menu_import_batches (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ created_by INT NOT NULL,
+ source_name VARCHAR(255) NULL,
+ created_categories_json LONGTEXT NULL,
+ status ENUM('IMPORTED','ROLLED_BACK') NOT NULL DEFAULT 'IMPORTED',
+ created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ rolled_back_at DATETIME NULL,
+ FOREIGN KEY (created_by) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS menu_import_entries (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ batch_id BIGINT NOT NULL,
+ menu_item_id INT NULL,
+ operation ENUM('INSERTED','UPDATED') NOT NULL,
+ before_json LONGTEXT NULL,
+ after_json LONGTEXT NOT NULL,
+ image_path VARCHAR(500) NOT NULL,
+ INDEX idx_menu_import_entries_batch(batch_id,id),
+ FOREIGN KEY (batch_id) REFERENCES menu_import_batches(id) ON DELETE CASCADE,
+ FOREIGN KEY (menu_item_id) REFERENCES menu_items(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS customer_sessions (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  table_id INT NOT NULL,

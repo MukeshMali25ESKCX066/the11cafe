@@ -204,7 +204,10 @@ export default function NotificationCenter({api,userId}){
  const paidAmount=Number(receivedAmount||0);
  const dueAmount=Math.max(0,Math.round((billTotal-paidAmount)*100)/100);
  const settlementAllowed=notificationType==='SESSION_END_REQUESTED'
-  &&(['PAID','DUE','PARTIAL'].includes(payload.payment_status));
+  &&(
+   ['PAID','DUE','PARTIAL'].includes(payload.payment_status)
+   ||(billTotal===0&&Number(payload.paid_amount||0)===0&&Number(payload.amount_due||0)===0)
+  );
 
  function announce(notification){
   const group=soundGroups[notification.notification_type]||'order';
@@ -523,7 +526,7 @@ export default function NotificationCenter({api,userId}){
      </div>}
     </div>:<div className="notification-details notification-session-details">
      <h2>Session Management</h2>
-     <div><span>Status</span><strong>{payload.payment_status==='PAID'?'Payment verified':'Added to Customer Khata'}</strong></div>
+     <div><span>Status</span><strong>{billTotal===0?'No payment due':payload.payment_status==='PAID'?'Payment verified':'Added to Customer Khata'}</strong></div>
      <div><span>Orders</span><strong>{payload.order_count||0}</strong></div>
      <div><span>Final bill</span><strong>{money(payload.grand_total)}</strong></div>
      <div><span>Paid</span><strong>{money(payload.paid_amount)}</strong></div>

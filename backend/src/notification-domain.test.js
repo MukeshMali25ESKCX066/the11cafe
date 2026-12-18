@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   MAX_NOTIFICATION_REMINDERS,
   NOTIFICATION_REMINDER_INTERVAL_SECONDS,
+  isZeroBalanceSession,
   nextNotificationReminder,
   validateSessionSettlement,
 } from "./notification-domain.js";
@@ -53,4 +54,10 @@ test("unpaid due requires a customer and invalid overpayment is rejected", () =>
     () => validateSessionSettlement({ grandTotal: 850, paidAmount: 100, customerId: 7, method: "OTHER" }),
     /Choose and verify Cash or UPI/,
   );
+});
+
+test("zero-value sessions can close without a payment record", () => {
+  assert.equal(isZeroBalanceSession({ grandTotal: 0, paidAmount: 0, amountDue: 0 }), true);
+  assert.equal(isZeroBalanceSession({ grandTotal: 20, paidAmount: 20, amountDue: 0 }), false);
+  assert.equal(isZeroBalanceSession({ grandTotal: 0, paidAmount: 0, amountDue: 1 }), false);
 });
