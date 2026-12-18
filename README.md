@@ -76,7 +76,7 @@ The homepage Reviews section displays only genuine reviews returned by Google Pl
 
 The existing Google review link in **Security** and the customer session-close review prompt remain unchanged. The homepage retains its original menu if the live catalog has not been imported yet, while still showing dashboard-only items. After homepage source changes, run `npm run build` from `frontend/homepage-source`; its build updates `frontend/public/homepage`. For Vercel, set the Root Directory to `frontend` so the static assets in `frontend/public/images` are included with the deployment.
 
-Menu item photos uploaded in **Menu Management** are saved with the item and reused by the customer menu, cart, and homepage. The homepage refreshes its live menu periodically. In Menu Management, select individual items or all visible items and use **Delete selected** to remove them; confirmation is required, and existing order records retain their saved item details.
+Menu item photos uploaded in **Menu Management** are saved with the item and reused by the customer menu, cart, and homepage. Photos below 1024 px in either dimension show a quality warning but remain uploadable; images are contained at their original size without artificial upscaling or cropping. Replace low-resolution or already-cropped source photos with the original high-resolution image for best results. The homepage refreshes its live menu periodically. In Menu Management, select individual items or all visible items and use **Delete selected** to remove them; confirmation is required, and existing order records retain their saved item details.
 
 ## Customer Khata
 

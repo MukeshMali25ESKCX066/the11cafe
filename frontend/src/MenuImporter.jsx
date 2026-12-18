@@ -270,12 +270,21 @@ function validateRow(row) {
 
 function ImportImagePreview({ file }) {
  const [src, setSrc] = useState('');
+ const [dimensions, setDimensions] = useState(null);
  useEffect(() => {
   const url = URL.createObjectURL(file);
+  setDimensions(null);
   setSrc(url);
   return () => URL.revokeObjectURL(url);
  }, [file]);
- return src ? <img src={src} alt="" /> : <span className="menu-import-no-image">Loading…</span>;
+ return src ? <div className="menu-import-photo-preview">
+  <img src={src} alt="" onLoad={(event) => setDimensions({
+   width: event.currentTarget.naturalWidth,
+   height: event.currentTarget.naturalHeight,
+  })}/>
+  {dimensions && (dimensions.width < 1024 || dimensions.height < 1024)
+   && <small role="status">Low resolution: {dimensions.width} × {dimensions.height}px. Use a 1024 × 1024px or larger original for sharper images.</small>}
+ </div> : <span className="menu-import-no-image">Loading…</span>;
 }
 
 export default function MenuImporter({ api, role }) {

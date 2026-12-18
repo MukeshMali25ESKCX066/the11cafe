@@ -31,7 +31,10 @@
 .menu-import-table td>input,.menu-import-table td>textarea,.menu-import-table td>label>select,.menu-import-image-cell select{width:100%;padding:7px;border:1px solid #dfe8e2;border-radius:7px;background:#fff;color:#263e32;font-family:inherit;font-size:10px;font-weight:500}
 .menu-import-table td>textarea{min-height:45px;resize:vertical}
 .menu-import-image-cell{display:grid;justify-items:start;gap:6px;width:150px}
-.menu-import-image-cell img{width:54px;height:54px;border-radius:8px;object-fit:cover;object-position:center;background:#f0f5f1}
+.menu-import-image-cell img{width:54px;height:54px;border-radius:8px;object-fit:contain;object-position:center;background:#f4faf7}
+.menu-import-photo-preview{display:grid;justify-items:start;gap:4px;max-width:150px}
+.menu-import-photo-preview img{width:auto;height:auto;max-width:54px;max-height:54px;object-fit:contain;object-position:center}
+.menu-import-photo-preview small{color:#8a6413;font-size:8px;line-height:1.35;overflow-wrap:anywhere}
 .menu-import-no-image{display:grid;place-items:center;width:54px;height:54px;border-radius:8px;background:#f4f6f4;color:#9a6c38;font-size:8px}
 .menu-import-include{display:flex;align-items:center;gap:5px;color:#506a5c;font-size:9px}
 .menu-import-draft-note{display:block;margin-top:4px;color:#a36a26;font-size:8px;line-height:1.35}
@@ -58,3 +61,6 @@
 .menu-import-empty{margin:0;color:#74867d;font-size:11px}
 @media(max-width:850px){.menu-import-options{grid-template-columns:1fr}.menu-import-option{min-height:88px}.menu-import-upload-footer{align-items:flex-start;flex-direction:column}.menu-import-history-list article{flex-wrap:wrap}.menu-import-history-list article>div{flex-basis:100%}}
 @media(max-width:560px){.menu-import-heading{align-items:flex-start;flex-direction:column}.menu-import-heading h1{font-size:22px}.menu-import-preview-heading{align-items:flex-start}.menu-import-upload,.menu-import-preview,.menu-import-history{padding:12px}.menu-import-confirm-row{align-items:stretch;flex-direction:column}.menu-import-confirm-row button{width:100%}}
+.menu-import-photo-preview{display:grid;justify-items:start;gap:4px;max-width:150px}
+.menu-import-photo-preview img{width:auto;height:auto;max-width:54px;max-height:54px;object-fit:contain;object-position:center}
+.menu-import-photo-preview small{color:#8a6413;font-size:8px;line-height:1.35;overflow-wrap:anywhere}
