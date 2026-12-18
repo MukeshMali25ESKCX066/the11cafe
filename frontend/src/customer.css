@@ -132,12 +132,18 @@
 .customer-payment-state{padding:6px 9px;border-radius:12px;background:#fff3dc;color:#94620c;font-size:10px;font-weight:800;white-space:nowrap}
 .customer-payment-state.proof_uploaded{background:#eaf2ff;color:#2e65a1}
 .customer-payment-state.verified{background:#e8f7ed;color:#08794f}
-.customer-upi-payment{display:flex;align-items:center;gap:16px}
-.customer-upi-payment img{width:180px;height:180px;border:1px solid #e2ece6;border-radius:10px}
-.customer-upi-payment>div{display:grid;justify-items:start;gap:8px}
-.customer-upi-payment>div>b{color:#0a6843;font:800 22px Manrope}
-.customer-upi-payment>div>span{color:#70857a;font-size:10px;overflow-wrap:anywhere}
+.customer-upi-payment{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);align-items:center;gap:18px}
+.customer-upi-qr,.customer-upi-actions{display:grid;justify-items:start;gap:8px}
+.customer-upi-qr>b,.customer-upi-actions>b{color:#174535;font:800 13px Manrope}
+.customer-upi-qr img{width:180px;height:180px;border:1px solid #e2ece6;border-radius:10px}
+.customer-upi-qr small,.customer-upi-actions small{color:#70857a;font-size:10px;line-height:1.45}
+.customer-upi-actions strong{color:#0a6843;font:800 22px Manrope}
 .customer-upi-payment .primary{padding:9px 12px;border-radius:9px;color:#fff;font-size:11px;text-decoration:none}
+.customer-upi-reference{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px 10px;padding:12px;border:1px solid #e2ece6;border-radius:10px;background:#fff}
+.customer-upi-reference label,.customer-upi-reference small{grid-column:1/-1;color:#36594a;font-size:10px;font-weight:700}
+.customer-upi-reference input{width:100%;min-width:0;min-height:38px;padding:8px 10px;border:1px solid #dfe9e4;border-radius:8px;font-size:12px}
+.customer-upi-reference button{min-height:38px;padding:8px 11px;font-size:10px}
+.customer-upi-reference small{color:#84938b;font-size:9px;font-weight:400}
 .customer-proof-upload{display:grid;gap:6px;color:#36594a;font-size:11px;font-weight:700}
 .customer-proof-upload input{max-width:100%;padding:8px;border:1px dashed #cbded2;border-radius:9px;background:#fff;font-size:11px}
 .customer-proof-upload small{color:#84938b;font-size:10px;font-weight:400}
@@ -201,8 +207,11 @@
  .customer-bill-download,.customer-bill-thermal{width:100%}
  .customer-payment-heading{align-items:flex-start;flex-direction:column}
  .customer-payment-methods{grid-template-columns:1fr}
- .customer-upi-payment{align-items:flex-start;flex-direction:column}
- .customer-upi-payment img{width:160px;height:160px}
+ .customer-upi-payment{grid-template-columns:1fr}
+ .customer-upi-qr img{width:160px;height:160px}
+ .customer-upi-reference{grid-template-columns:1fr}
+ .customer-upi-reference label,.customer-upi-reference small{grid-column:1}
+ .customer-upi-reference button{width:100%}
  .customer-bill-invoice{padding:16px 12px}
  .customer-invoice-brand h2{font-size:21px}
  .customer-invoice-meta{grid-template-columns:1fr}

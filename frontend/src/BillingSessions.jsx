@@ -258,6 +258,7 @@ export default function BillingSessions({ api }) {
                   <div><span>Tax / GST</span><b>{money(selected.tax_amount)}</b></div>
                   {Number(selected.discount) > 0 && <div><span>Discount</span><b>−{money(selected.discount)}</b></div>}
                   <footer><span>Total</span><strong>{money(selected.grand_total)}</strong></footer>
+                  {selected.requested_method === 'UPI' && selected.customer_reference && <div className="billing-upi-reference"><span>Customer UPI reference</span><b>{selected.customer_reference}</b></div>}
                   {selected.payment_status === 'PAID' && <div><span>Verified payment</span><b>{money(selected.paid_amount)} · {selected.payment_method}</b></div>}
                   {isCustomerDue && <div className="billing-khata-due"><span>Customer Khata outstanding</span><b>{money(selected.amount_due)} · Customer #{selected.customer_id}</b></div>}
                 </div>

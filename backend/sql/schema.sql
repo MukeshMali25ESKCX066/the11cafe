@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
  method ENUM('CASH','UPI') NULL,
  status ENUM('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','VERIFIED','REJECTED','DUE') NOT NULL DEFAULT 'AWAITING_METHOD',
  reference CHAR(36) NOT NULL UNIQUE,
+ customer_reference VARCHAR(255) NULL,
  requested_at DATETIME NULL,
  verified_by INT NULL,
  verified_at DATETIME NULL,
@@ -230,15 +231,18 @@ CREATE TABLE IF NOT EXISTS staff_notifications (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  cafe_id INT NOT NULL,
  event_key VARCHAR(191) NOT NULL,
- notification_type ENUM('NEW_ORDER','BILL_REQUESTED','CASH_PAYMENT_REQUESTED') NOT NULL,
+ notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','SESSION_END_REQUESTED') NOT NULL,
  order_id BIGINT NULL,
  session_id BIGINT NULL,
  payment_request_id BIGINT NULL,
  payload JSON NOT NULL,
  read_at DATETIME NULL,
  resolved_at DATETIME NULL,
+ reminder_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ next_reminder_at DATETIME NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE KEY uq_staff_notifications_event(cafe_id,event_key),
+ INDEX idx_staff_notifications_reminders(resolved_at,next_reminder_at,reminder_count),
  INDEX idx_staff_notifications_cafe_pending(cafe_id,resolved_at,created_at),
  FOREIGN KEY (cafe_id) REFERENCES cafes(id),
  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
@@ -311,3 +315,16 @@ CREATE TABLE IF NOT EXISTS cafe_settings (
  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 INSERT IGNORE INTO cafe_settings(setting_key,setting_value) VALUES ('google_review_url','');
+
+CREATE TABLE IF NOT EXISTS cafe_payment_settings (
+ cafe_id INT PRIMARY KEY,
+ upi_id VARCHAR(191) NOT NULL DEFAULT '',
+ payee_name VARCHAR(70) NOT NULL DEFAULT 'The Elevene 11 Cafe',
+ upi_enabled TINYINT(1) NOT NULL DEFAULT 0,
+ qr_enabled TINYINT(1) NOT NULL DEFAULT 1,
+ app_enabled TINYINT(1) NOT NULL DEFAULT 1,
+ cash_enabled TINYINT(1) NOT NULL DEFAULT 1,
+ dynamic_amount TINYINT(1) NOT NULL DEFAULT 1,
+ updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ FOREIGN KEY (cafe_id) REFERENCES cafes(id) ON DELETE CASCADE
+);

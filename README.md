@@ -39,7 +39,7 @@ mysql -u root -p elevene11_cafe < backend/sql/schema.sql
 ```bash
 cd backend
 cp .env.example .env
-# Set database credentials, JWT_SECRET, TOTP_ENCRYPTION_KEY and (for UPI) UPI_VPA.
+# Set database credentials, JWT_SECRET and TOTP_ENCRYPTION_KEY. The cafe owner configures UPI in Payment Settings; legacy `UPI_VPA` applies only to the primary cafe when no saved settings exist.
 npm install
 npm run migrate
 npm run seed:homepage-menu
@@ -78,7 +78,11 @@ From **Live Billing**, select **Add unpaid bill to Khata**, find or create the c
 
 When receiving a Khata payment, enter the amount and payment mode. Cash receipt or UPI/card/other payment must be verified before confirmation; a screenshot alone is not proof. Partial payments are allocated oldest-due-bill first, and the server rejects payments above the current balance. The ledger debit/credit totals are the source of truth for customer outstanding balances.
 
-For an existing database, run `npm run migrate` from `backend` before starting the updated API. The migration adds the customer, ledger and staff-notification tables, extends payment/bill statuses, and adds a default-Indoor location to existing tables.
+The notification centre keeps alerts in a persistent priority queue: session closure and payment alerts appear before new orders. Unresolved order, bill, payment and session-close alerts are repeated up to three times, 30 seconds apart; reminders stop as soon as the related action is completed. Notification sound previews and per-type mute controls are available from the notification bell. A partial table payment records the verified amount and transfers only the remainder to the selected customer's Khata.
+
+The Admin **Payment Settings** page stores the cafe's UPI ID and payee name per cafe, and controls UPI QR, UPI-app links, cash, and amount-prefill options. Customer UPI links and QR codes use the final bill amount when amount-prefill is enabled. Customers may submit a UPI transaction reference or optional screenshot, but neither proves payment; staff must verify the actual bank credit. No payment gateway or automatic verification is used.
+
+For an existing database, run `npm run migrate` from `backend` before starting the updated API. The migration adds notification reminder fields, UPI settings and customer transaction-reference storage alongside the customer/ledger tables and existing bill/status updates.
 
 ## Order tracking and billing
 
@@ -120,7 +124,7 @@ This is a functional starter/MVP, not a fully audited production POS. Before liv
 - Change seeded passwords and set a long random JWT secret.
 - Serve over HTTPS and configure a real domain.
 - Configure tax rules and invoice numbering with your accountant.
-- Configure the merchant `UPI_VPA`; this implementation does not use a payment gateway or automatic settlement webhook.
+- Configure the merchant UPI ID in **Dashboard → Payment Settings**; this implementation does not use a payment gateway or automatic settlement webhook.
 - Payment screenshots are supporting evidence only; never treat an upload as proof of payment.
 - Add printer integration, payment audit logs and backups.
 - QR codes identify tables. The backend only permits ordering while that table has an active session.

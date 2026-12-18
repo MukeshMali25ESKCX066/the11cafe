@@ -50,6 +50,16 @@ try {
     );
     if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
   };
+  await pool.query(
+    "ALTER TABLE staff_notifications MODIFY COLUMN notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','SESSION_END_REQUESTED') NOT NULL"
+  );
+  await ensureColumn('staff_notifications', 'reminder_count', 'TINYINT UNSIGNED NOT NULL DEFAULT 0');
+  await ensureColumn('staff_notifications', 'next_reminder_at', 'DATETIME NULL');
+  await ensureIndex('staff_notifications', 'idx_staff_notifications_reminders', 'INDEX idx_staff_notifications_reminders(resolved_at,next_reminder_at,reminder_count)');
+  await ensureColumn('payment_requests', 'customer_reference', 'VARCHAR(255) NULL');
+  await pool.query(
+    'UPDATE staff_notifications SET next_reminder_at=DATE_ADD(NOW(),INTERVAL 30 SECOND) WHERE resolved_at IS NULL AND next_reminder_at IS NULL AND reminder_count<3'
+  );
   await ensureColumn('cafe_tables', 'area', "ENUM('INDOOR','OUTDOOR') NOT NULL DEFAULT 'INDOOR'");
   await ensureColumn('cafe_tables', 'cafe_id', 'INT NOT NULL DEFAULT 1');
   await ensureIndex('cafe_tables', 'idx_cafe_tables_cafe', 'INDEX idx_cafe_tables_cafe(cafe_id)');
