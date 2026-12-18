@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useState,
   useMemo,
   useRef,
@@ -10,7 +11,6 @@ import {
   Phone,
   ArrowUpRight,
   ChevronDown,
-  Star,
   SlidersHorizontal,
   RotateCcw,
   UtensilsCrossed,
@@ -19,14 +19,29 @@ import {
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 
-import {
-  menuData,
-  categories,
-} from "../data/menuData";
-
 import "../styles/Menu.css";
 
 gsap.registerPlugin(useGSAP);
+
+function getCategoryIcon(category) {
+
+  const name = String(category || "").toLowerCase();
+
+  if (name.includes("chai") || name.includes("tea")) return "☕";
+  if (name.includes("coffee") || name.includes("beverage") || name.includes("drink")) return "🧋";
+  if (name.includes("shake")) return "🥤";
+  if (name.includes("pizza")) return "🍕";
+  if (name.includes("burger")) return "🍔";
+  if (name.includes("sandwich")) return "🥪";
+  if (name.includes("fries")) return "🍟";
+  if (name.includes("maggi")) return "🍜";
+  if (name.includes("patties") || name.includes("patty")) return "🥐";
+  if (name.includes("bread") || name.includes("bun")) return "🥖";
+  if (name.includes("potato")) return "🥔";
+
+  return "🍽️";
+
+}
 
 // ==========================================
 // FOOD IMAGE WITH FALLBACK
@@ -104,6 +119,102 @@ function Menu() {
 
   const [visibleCount, setVisibleCount] =
     useState(8);
+
+  const [menuData, setMenuData] = useState([]);
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuError, setMenuError] = useState("");
+
+  useEffect(() => {
+
+    let active = true;
+
+    async function loadMenu() {
+
+      try {
+
+        const response = await fetch("/api/public/menu", {
+          cache: "no-store",
+        });
+        const data = await response.json().catch(() => null);
+
+        if (!response.ok) {
+          throw new Error(data?.error || `Menu request failed (${response.status})`);
+        }
+
+        if (!Array.isArray(data)) {
+          throw new Error("The menu response was invalid.");
+        }
+
+        const items = data.map((item) => ({
+          id: item.id,
+          name: String(item.name || ""),
+          category: String(item.category || "Other").trim() || "Other",
+          description: String(item.description || ""),
+          price: Number(item.price),
+          image: item.image_url || "",
+        }));
+
+        if (items.some((item) => !item.name || !Number.isFinite(item.price))) {
+          throw new Error("The menu contains an invalid item.");
+        }
+
+        if (active) {
+          setMenuData(items);
+          setMenuError("");
+        }
+
+      } catch (error) {
+
+        if (active) {
+          setMenuError(error instanceof Error ? error.message : "Could not load the menu.");
+        }
+
+      } finally {
+
+        if (active) setMenuLoading(false);
+
+      }
+
+    }
+
+    loadMenu();
+
+    const timer = window.setInterval(loadMenu, 30000);
+    window.addEventListener("focus", loadMenu);
+
+    return () => {
+
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", loadMenu);
+
+    };
+
+  }, []);
+
+  const categories = useMemo(() => {
+
+    const names = [...new Set(menuData.map((item) => item.category))];
+
+    return [
+      { id: "all", name: "All Items", icon: "🍽️" },
+      ...names.map((name) => ({
+        id: name,
+        name,
+        icon: getCategoryIcon(name),
+      })),
+    ];
+
+  }, [menuData]);
+
+  useEffect(() => {
+
+    if (activeCategory !== "all"
+      && !categories.some((category) => category.id === activeCategory)) {
+      setActiveCategory("all");
+    }
+
+  }, [activeCategory, categories]);
 
   // ========================================
   // SEARCH AND CATEGORY FILTER
@@ -190,21 +301,9 @@ function Menu() {
 
     }
 
-    // Featured First
-
-    if (sortBy === "featured") {
-
-      result.sort(
-        (a, b) =>
-          Number(b.featured) -
-          Number(a.featured)
-      );
-
-    }
-
     return result;
 
-  }, [activeCategory, searchQuery, sortBy]);
+  }, [activeCategory, searchQuery, sortBy, menuData, categories]);
 
   // ========================================
   // VISIBLE FOOD ITEMS
@@ -373,6 +472,7 @@ function Menu() {
         searchQuery,
         sortBy,
         visibleCount,
+        menuData,
       ],
 
       revertOnUpdate: true,
@@ -484,6 +584,20 @@ function Menu() {
 
           </div>
 
+          {menuLoading && (
+            <p className="menu-feed-message" role="status">
+              Loading the latest menu…
+            </p>
+          )}
+
+          {menuError && (
+            <p className="menu-feed-message menu-feed-error" role="alert">
+              {menuData.length
+                ? `Could not refresh the menu. Showing the last loaded items. ${menuError}`
+                : `Could not load the menu. ${menuError}`}
+            </p>
+          )}
+
           {/* Sort Dropdown */}
 
           <div className="menu-sort">
@@ -501,10 +615,6 @@ function Menu() {
 
               <option value="default">
                 Default Order
-              </option>
-
-              <option value="featured">
-                Featured First
               </option>
 
               <option value="low-high">
@@ -659,21 +769,6 @@ function Menu() {
 
                   {/* Featured Badge */}
 
-                  {item.featured && (
-
-                    <div className="featured-badge">
-
-                      <Star
-                        size={13}
-                        fill="currentColor"
-                      />
-
-                      Featured
-
-                    </div>
-
-                  )}
-
                   {/* Product Image */}
 
                   <FoodImage
@@ -759,7 +854,7 @@ function Menu() {
             NO RESULTS FOUND
         ================================== */}
 
-        {filteredItems.length === 0 && (
+        {!menuLoading && !menuError && filteredItems.length === 0 && (
 
           <div className="menu-empty">
 
@@ -772,7 +867,7 @@ function Menu() {
 
             </div>
 
-            <h3>No Food Items Found</h3>
+            <h3>{menuData.length ? "No Food Items Found" : "No Menu Items Available"}</h3>
 
             <p>
 

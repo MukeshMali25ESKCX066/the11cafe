@@ -195,6 +195,18 @@
   margin: 0 auto 40px;
 }
 
+.menu-feed-message {
+  max-width: 950px;
+  margin: -20px auto 28px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.menu-feed-error {
+  color: #b42318;
+}
+
 /* ==========================================
    PREMIUM SEARCH BAR
 ========================================== */
