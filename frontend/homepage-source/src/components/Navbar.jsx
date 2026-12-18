@@ -18,6 +18,7 @@ function Navbar() {
     { name: "Our Menu", id: "menu" },
     { name: "About Us", id: "about" },
     { name: "Gallery", id: "gallery" },
+    { name: "Reviews", id: "reviews" },
     { name: "Contact", id: "contact" },
   ];
 
@@ -73,7 +74,7 @@ function Navbar() {
       setIsScrolled(window.scrollY > 40);
 
       const sections = document.querySelectorAll(
-        "#home, #menu, #about, #gallery, #contact"
+        "#home, #menu, #about, #gallery, #reviews, #contact"
       );
 
       let currentSection = "home";

@@ -50,6 +50,7 @@ try {
     );
     if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
   };
+  await ensureColumn('cafe_tables', 'area', "ENUM('INDOOR','OUTDOOR') NOT NULL DEFAULT 'INDOOR'");
   const userColumns = [
     ['cafe_id', 'INT NOT NULL DEFAULT 1'],
     ['two_factor_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],

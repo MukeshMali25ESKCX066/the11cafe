@@ -6,6 +6,7 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "seed": "node src/seed.js",
+    "seed:homepage-menu": "node src/seedHomepageMenu.js",
     "migrate": "node src/migrate.js",
     "test": "node --test"
   },

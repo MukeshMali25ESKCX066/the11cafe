@@ -70,6 +70,7 @@ io.on('connection',socket=>{
    return;
   }
   socket.join('kitchen');
+  socket.join(`staff:${Number(socket.data.user.cafe_id)}`);
   if(typeof acknowledge==='function')acknowledge({ok:true});
  });
  socket.on('customer:subscribe',async(payload,acknowledge)=>{
@@ -151,6 +152,103 @@ function publishOrderEvent(event,sessionId,payload){
  io.to('kitchen').emit(event,payload);
  io.to(`customer-session:${sessionId}`).emit(event,payload);
 }
+function parseStaffNotification(row){
+ let payload=row.payload;
+ if(Buffer.isBuffer(payload))payload=payload.toString('utf8');
+ if(typeof payload==='string')payload=JSON.parse(payload);
+ return {...row,id:Number(row.id),cafe_id:Number(row.cafe_id),payload};
+}
+async function createStaffNotification(connection,{cafeId,eventKey,type,orderId=null,sessionId=null,paymentRequestId=null,payload}){
+ const [result]=await connection.query(
+  `INSERT INTO staff_notifications(cafe_id,event_key,notification_type,order_id,session_id,payment_request_id,payload)
+   VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),payload=VALUES(payload),read_at=NULL,resolved_at=NULL,created_at=CURRENT_TIMESTAMP`,
+  [cafeId,eventKey,type,orderId,sessionId,paymentRequestId,JSON.stringify(payload)]
+ );
+ const [[row]]=await connection.query('SELECT * FROM staff_notifications WHERE id=?',[result.insertId]);
+ if(!row)throw new Error('The saved notification could not be reloaded');
+ return parseStaffNotification(row);
+}
+function publishStaffNotification(notification){
+ if(!notification)return;
+ const room=`staff:${notification.cafe_id}`;
+ io.to(room).emit('notification:new',notification);
+ if(notification.notification_type==='BILL_REQUESTED')io.to(room).emit('bill:requested',notification);
+ if(notification.notification_type==='CASH_PAYMENT_REQUESTED')io.to(room).emit('payment:cash_requested',notification);
+}
+function publishNotificationChanges(event,notifications){
+ for(const notification of notifications){
+  io.to(`staff:${notification.cafe_id}`).emit(event,notification);
+ }
+}
+async function resolveStaffNotifications(connection,{cafeId,orderId,sessionId,paymentRequestId,types}){
+ const conditions=[],values=[cafeId];
+ if(orderId){conditions.push('order_id=?');values.push(orderId);}
+ if(sessionId){conditions.push('session_id=?');values.push(sessionId);}
+ if(paymentRequestId){conditions.push('payment_request_id=?');values.push(paymentRequestId);}
+ if(!conditions.length)return[];
+ let typeCondition='';
+ if(types?.length){
+  typeCondition=` AND notification_type IN (${types.map(()=>'?').join(',')})`;
+  values.push(...types);
+ }
+ const [rows]=await connection.query(
+  `SELECT id,cafe_id FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NULL
+   AND (${conditions.join(' OR ')})${typeCondition} FOR UPDATE`,
+  values
+ );
+ if(!rows.length)return[];
+ const ids=rows.map(row=>Number(row.id));
+ await connection.query(
+  `UPDATE staff_notifications SET resolved_at=NOW() WHERE id IN (${ids.map(()=>'?').join(',')})`,
+  ids
+ );
+ return rows.map(row=>({id:Number(row.id),cafe_id:Number(row.cafe_id)}));
+}
+async function getSessionBillSnapshot(executor,sessionId,paymentMethod=null){
+ const [[bill]]=await executor.query(
+  'SELECT id,cafe_id,subtotal,tax_amount,discount,grand_total,payment_method FROM bills WHERE session_id=?',
+  [sessionId]
+ );
+ const [[table]]=await executor.query(
+  'SELECT t.table_name FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=?',
+  [sessionId]
+ );
+ if(!bill||!table)throw new Error('Could not load the table bill notification details');
+ const [lines]=await executor.query(
+  `SELECT o.id order_id,o.slip_no,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   FROM orders o JOIN order_items oi ON oi.order_id=o.id
+   WHERE o.session_id=? AND o.status<>'CANCELLED' ORDER BY o.slip_no,oi.id`,
+  [sessionId]
+ );
+ const slips=new Map();
+ for(const line of lines){
+  if(!slips.has(line.order_id)){
+   slips.set(line.order_id,{slip_no:Number(line.slip_no),total:0,items:[]});
+  }
+  const slip=slips.get(line.order_id);
+  slip.items.push({
+   item_name:line.item_name,
+   quantity:Number(line.quantity),
+   unit_price:Number(line.unit_price),
+   line_total:Number(line.line_total)
+  });
+  slip.total=money(slip.total+Number(line.line_total));
+ }
+ return{
+  cafeId:Number(bill.cafe_id),
+  payload:{
+   bill_id:Number(bill.id),
+   session_id:Number(sessionId),
+   table_name:table.table_name,
+   subtotal:Number(bill.subtotal),
+   tax_amount:Number(bill.tax_amount),
+   discount:Number(bill.discount),
+   grand_total:Number(bill.grand_total),
+   payment_method:paymentMethod||bill.payment_method||null,
+   slips:[...slips.values()]
+  }
+ };
+}
 const twoFactorLimiter = rateLimit({
  windowMs:15*60*1000,
  limit:10,
@@ -213,6 +311,50 @@ async function writeLoginActivity(executor,req,userId,authMethod,status,sessionI
  );
  return result.insertId;
 }
+
+app.get('/api/notifications',...khataStaff,async(req,res)=>{
+ try{
+  const cafeId=customerCafeId(req.user);
+  const [pending]=await pool.query(
+   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NULL ORDER BY created_at DESC,id DESC`,
+   [cafeId]
+  );
+  const [history]=await pool.query(
+   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 100`,
+   [cafeId]
+  );
+  const rows=[...pending,...history].sort((left,right)=>new Date(right.created_at)-new Date(left.created_at));
+  res.json(rows.map(parseStaffNotification));
+ }catch(error){
+  console.error('Staff notification lookup failed:',error);
+  res.status(500).json({error:'Could not load notifications'});
+ }
+});
+app.patch('/api/notifications/:id/read',...khataStaff,async(req,res)=>{
+ const notificationId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(notificationId)||notificationId<1)return res.status(400).json({error:'Invalid notification ID'});
+ try{
+  await pool.query(
+   'UPDATE staff_notifications SET read_at=COALESCE(read_at,NOW()) WHERE id=? AND cafe_id=?',
+   [notificationId,cafeId]
+  );
+  const [[row]]=await pool.query(
+   'SELECT * FROM staff_notifications WHERE id=? AND cafe_id=?',
+   [notificationId,cafeId]
+  );
+  if(!row)return res.status(404).json({error:'Notification not found'});
+  const notification=parseStaffNotification(row);
+  publishNotificationChanges('notification:read',[{
+   id:notification.id,
+   cafe_id:notification.cafe_id,
+   read_at:notification.read_at
+  }]);
+  res.json(notification);
+ }catch(error){
+  console.error('Staff notification read update failed:',error);
+  res.status(500).json({error:'Could not update this notification'});
+ }
+});
 
 async function verifyUserSecondFactor(connection,user,body){
  const hasTotp=typeof body.code==='string'&&body.code.trim()!=='';
@@ -675,16 +817,18 @@ app.patch('/api/users/:id',...admin,async(req,res)=>{
 
 // Tables and QR
 app.get('/api/tables',...staff,async(_,res)=>{
- const [rows]=await pool.query(`SELECT t.id,t.table_name,t.qr_token,t.active,s.id session_id,s.status session_status,s.started_at session_started_at,
+ const [rows]=await pool.query(`SELECT t.id,t.table_name,t.area,t.qr_token,t.active,s.id session_id,s.status session_status,s.started_at session_started_at,
  COALESCE(b.grand_total,0) grand_total,COALESCE(b.payment_status,'UNPAID') payment_status
  FROM cafe_tables t LEFT JOIN customer_sessions s ON s.table_id=t.id AND s.status<>'CLOSED'
  LEFT JOIN bills b ON b.session_id=s.id ORDER BY t.id`);
  res.json(rows);
 });
 app.post('/api/tables',...staff,async(req,res)=>{
- const name=String(req.body.table_name||'').trim(); if(!name)return res.status(400).json({error:'Table name required'});
- try {const token=crypto.randomBytes(24).toString('hex');const [r]=await pool.query('INSERT INTO cafe_tables(table_name,qr_token) VALUES(?,?)',[name,token]);res.status(201).json({id:r.insertId,table_name:name,qr_token:token});}
- catch(e){res.status(400).json({error:'Table name already exists'});}
+ const name=String(req.body.table_name||'').trim(),area=String(req.body.area||'INDOOR').trim().toUpperCase();
+ if(!name||name.length>60)return res.status(400).json({error:'Table name is required and must be 60 characters or fewer'});
+ if(!['INDOOR','OUTDOOR'].includes(area))return res.status(400).json({error:'Choose Indoor or Outdoor for the table location'});
+ try {const token=crypto.randomBytes(24).toString('hex');const [r]=await pool.query('INSERT INTO cafe_tables(table_name,area,qr_token) VALUES(?,?,?)',[name,area,token]);res.status(201).json({id:r.insertId,table_name:name,area,qr_token:token});}
+ catch(e){if(e.code==='ER_DUP_ENTRY')return res.status(409).json({error:'A table with that name already exists'});console.error('Table creation failed:',e);return res.status(500).json({error:'Could not create table'});}
 });
 app.delete('/api/tables/:id',...staff,async(req,res)=>{
  const [active]=await pool.query("SELECT id FROM customer_sessions WHERE table_id=? AND status<>'CLOSED'",[req.params.id]);
@@ -786,8 +930,38 @@ app.post('/api/customer/:token/orders',async(req,res)=>{
    [session.id]
   );
   await conn.query('UPDATE bills SET subtotal=?,grand_total=? WHERE session_id=?',[tot[0].subtotal,tot[0].subtotal,session.id]);
+  const [[table]]=await conn.query(
+   'SELECT t.table_name,t.cafe_id FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=?',
+   [session.id]
+  );
+  const [orderItems]=await conn.query(
+   'SELECT item_name,quantity,unit_price,line_total FROM order_items WHERE order_id=? ORDER BY id',
+   [o.insertId]
+  );
+  const notification=await createStaffNotification(conn,{
+   cafeId:Number(table.cafe_id),
+   eventKey:`ORDER:${o.insertId}`,
+   type:'NEW_ORDER',
+   orderId:o.insertId,
+   sessionId:session.id,
+   payload:{
+    order_id:Number(o.insertId),
+    session_id:Number(session.id),
+    table_name:table.table_name,
+    slip_no:Number(slip.slip_no),
+    status:'NEW',
+    total:money(orderItems.reduce((sum,item)=>sum+Number(item.line_total),0)),
+    items:orderItems.map(item=>({
+     item_name:item.item_name,
+     quantity:Number(item.quantity),
+     unit_price:Number(item.unit_price),
+     line_total:Number(item.line_total)
+    }))
+   }
+  });
   await conn.commit();
   publishOrderEvent('order:created',session.id,{order_id:o.insertId,session_id:session.id,slip_no:slip.slip_no,status:'NEW'});
+  publishStaffNotification(notification);
   res.status(201).json({order_id:o.insertId,order_number:orderNo,slip_no:slip.slip_no,total:tot[0].subtotal});
  }catch(e){await conn.rollback();res.status(400).json({error:e.message||'Could not place order'});}finally{conn.release();}
 });
@@ -855,8 +1029,21 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
    paymentRequest={id:result.insertId,reference,status:'AWAITING_METHOD'};
   }
   await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[session.id]);
+  let notification=null;
+  if(session.status==='ACTIVE'){
+   const billSnapshot=await getSessionBillSnapshot(conn,session.id);
+   notification=await createStaffNotification(conn,{
+    cafeId:billSnapshot.cafeId,
+    eventKey:`BILL:${session.id}`,
+    type:'BILL_REQUESTED',
+    sessionId:session.id,
+    paymentRequestId:paymentRequest.id,
+    payload:{...billSnapshot.payload,payment_request_id:Number(paymentRequest.id),requested_at:new Date().toISOString()}
+   });
+  }
   await conn.commit();
   transaction=false;
+  publishStaffNotification(notification);
   res.json({ok:true,message:'Final bill requested',payment_request_id:paymentRequest.id,total:bill.grand_total});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Final bill request rollback failed:',rollbackError)}}
@@ -886,6 +1073,7 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
   const [[request]]=await conn.query('SELECT * FROM payment_requests WHERE session_id=? FOR UPDATE',[session.id]);
   if(!request){await conn.rollback();transaction=false;return res.status(409).json({error:'Final bill request is missing. Request the bill again.'});}
   if(request.status==='VERIFIED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Payment has already been verified.'});}
+  if(request.status==='DUE'){await conn.rollback();transaction=false;return res.status(409).json({error:'This bill has already been transferred to the customer account.'});}
   const alreadyRequested=['REQUESTED','PROOF_UPLOADED'].includes(request.status);
   if(alreadyRequested&&request.method!==method){
    await conn.rollback();transaction=false;
@@ -913,8 +1101,21 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
    upiLink=createUpiLink(reference,bill.grand_total,table.table_name);
    upiQr=await QRCode.toDataURL(upiLink,{width:260,margin:1});
   }
+  let cashNotification=null;
+  if(method==='CASH'&&!alreadyRequested){
+   const billSnapshot=await getSessionBillSnapshot(conn,session.id,method);
+   cashNotification=await createStaffNotification(conn,{
+    cafeId:billSnapshot.cafeId,
+    eventKey:`CASH:${request.id}:${reference}`,
+    type:'CASH_PAYMENT_REQUESTED',
+    sessionId:session.id,
+    paymentRequestId:request.id,
+    payload:{...billSnapshot.payload,payment_request_id:Number(request.id),requested_at:new Date().toISOString()}
+   });
+  }
   await conn.commit();
   transaction=false;
+  publishStaffNotification(cashNotification);
   for(const storedName of oldProofFiles){
    try{await fs.promises.unlink(path.join(paymentProofDirectory,storedName))}catch(error){if(error.code!=='ENOENT')console.error('Rejected payment proof cleanup failed:',error)}
   }
@@ -1292,7 +1493,13 @@ app.post('/api/bills/:id/mark-due',...khataStaff,async(req,res)=>{
    "UPDATE payment_requests SET status='DUE',rejection_reason=NULL WHERE id=? AND status<>'VERIFIED'",
    [bill.payment_request_id]
   );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(cafeId),
+   sessionId:Number(bill.session_id),
+   types:['BILL_REQUESTED','CASH_PAYMENT_REQUESTED']
+  });
   await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
   res.json({ok:true,bill_id:billId,customer_id:customerId,amount_due:amountDue});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Khata due rollback failed:',rollbackError)}}
@@ -1426,8 +1633,20 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
    "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=?,amount_due=0,paid_at=NOW() WHERE session_id=? AND cafe_id=?",
    [request.method,amount,request.session_id,request.cafe_id]
   );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(request.cafe_id),
+   sessionId:Number(request.session_id),
+   types:['BILL_REQUESTED','CASH_PAYMENT_REQUESTED']
+  });
   await conn.commit();
   transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
+  io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
+   payment_request_id:Number(request.id),
+   session_id:Number(request.session_id),
+   method:request.method,
+   amount
+  });
   res.json({ok:true,verified_amount:amount});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment verification rollback failed:',rollbackError)}}
@@ -1440,16 +1659,33 @@ app.post('/api/admin/payments/:id/reject',...khataStaff,async(req,res)=>{
  const paymentRequestId=Number(req.params.id);
  if(!Number.isSafeInteger(paymentRequestId)||paymentRequestId<1)return res.status(400).json({error:'Invalid payment request ID'});
  const reason=String(req.body?.reason||'').trim().slice(0,255)||null;
+ const conn=await pool.getConnection();
+ let transaction=false;
  try{
-  const [result]=await pool.query(
-   `UPDATE payment_requests p JOIN bills b ON b.session_id=p.session_id
-    SET p.status='REJECTED',p.rejection_reason=?
-    WHERE p.id=? AND b.cafe_id=? AND p.status IN ('REQUESTED','PROOF_UPLOADED')`,
-   [reason,paymentRequestId,req.user.cafe_id]
+  await conn.beginTransaction();transaction=true;
+  const [[request]]=await conn.query(
+   `SELECT p.id,p.session_id,b.cafe_id FROM payment_requests p JOIN bills b ON b.session_id=p.session_id
+    WHERE p.id=? AND b.cafe_id=? AND p.status IN ('REQUESTED','PROOF_UPLOADED') FOR UPDATE`,
+   [paymentRequestId,req.user.cafe_id]
   );
-  if(!Number(result.affectedRows))return res.status(404).json({error:'Pending payment request not found'});
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Pending payment request not found'});}
+  await conn.query(
+   "UPDATE payment_requests SET status='REJECTED',rejection_reason=? WHERE id=?",
+   [reason,paymentRequestId]
+  );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(request.cafe_id),
+   paymentRequestId:Number(request.id),
+   types:['CASH_PAYMENT_REQUESTED']
+  });
+  await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
   res.json({ok:true});
- }catch(error){console.error('Payment rejection failed:',error);res.status(500).json({error:'Could not reject this payment'});}
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment rejection rollback failed:',rollbackError)}}
+  console.error('Payment rejection failed:',error);
+  res.status(500).json({error:'Could not reject this payment'});
+ }finally{conn.release();}
 });
 
 app.post('/api/admin/sessions/:id/close',...khataStaff,async(req,res)=>{
@@ -1499,6 +1735,56 @@ app.get('/api/public/menu',async(_,res)=>{
  }catch(error){
   console.error('Public homepage menu failed:',error);
   res.status(500).json({error:'Could not load the menu'});
+ }
+});
+
+let googleReviewsCache={expiresAt:0,payload:null};
+app.get('/api/public/google-reviews',async(_,res)=>{
+ const apiKey=String(process.env.GOOGLE_PLACES_API_KEY||'').trim();
+ const placeId=String(process.env.GOOGLE_PLACE_ID||'').trim();
+ if(!apiKey||!placeId||/^replace_with_/i.test(apiKey)||/^replace_with_/i.test(placeId)){
+  return res.status(503).json({error:'Google Places reviews are not configured'});
+ }
+ if(googleReviewsCache.payload&&googleReviewsCache.expiresAt>Date.now()){
+  res.set('Cache-Control','public, max-age=900');
+  return res.json(googleReviewsCache.payload);
+ }
+ try{
+  const response=await fetch(
+   `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`,
+   {headers:{
+    'X-Goog-Api-Key':apiKey,
+    'X-Goog-FieldMask':'rating,userRatingCount,reviews,googleMapsUri'
+   }}
+  );
+  const data=await response.json().catch(()=>null);
+  if(!response.ok){
+   console.error('Google Places reviews request failed:',response.status,data?.error?.message||'No error details');
+   return res.status(502).json({error:'Google reviews could not be retrieved'});
+  }
+  const reviews=(Array.isArray(data?.reviews)?data.reviews:[])
+   .map((review,index)=>({
+    id:String(review.name||`${placeId}-review-${index}`),
+    author:String(review.authorAttribution?.displayName||'').trim(),
+    authorUrl:String(review.authorAttribution?.uri||''),
+    authorPhotoUrl:String(review.authorAttribution?.photoUri||''),
+    rating:Number(review.rating),
+    text:String(review.text?.text||review.originalText?.text||'').trim(),
+    publishedAt:String(review.relativePublishTimeDescription||'')
+   }))
+   .filter(review=>review.author&&review.text&&Number.isFinite(review.rating)&&review.rating>=1&&review.rating<=5);
+  const payload={
+   rating:data?.rating!==null&&Number.isFinite(Number(data?.rating))?Number(data.rating):null,
+   reviewCount:Number(data?.userRatingCount)||0,
+   mapsUrl:String(data?.googleMapsUri||''),
+   reviews
+  };
+  googleReviewsCache={expiresAt:Date.now()+15*60*1000,payload};
+  res.set('Cache-Control','public, max-age=900');
+  res.json(payload);
+ }catch(error){
+  console.error('Google Places reviews request failed:',error);
+  res.status(502).json({error:'Google reviews could not be retrieved'});
  }
 });
 
@@ -1653,8 +1939,9 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [orders]=await conn.query(
-   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status
-    FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
+   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status,t.cafe_id
+    FROM orders o JOIN customer_sessions s ON s.id=o.session_id
+    JOIN cafe_tables t ON t.id=s.table_id WHERE o.id=? FOR UPDATE`,
    [orderId]
   );
   const order=orders[0];
@@ -1710,10 +1997,14 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
     [totals.subtotal,totals.subtotal,order.session_id]
    );
   }
+  const resolvedNotifications=['ACCEPTED','CANCELLED'].includes(nextStatus)
+   ? await resolveStaffNotifications(conn,{cafeId:Number(order.cafe_id),orderId:order.id,types:['NEW_ORDER']})
+   : [];
   await conn.commit();
   transaction=false;
   const eventPayload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:nextStatus};
   publishOrderEvent('order:status_changed',order.session_id,eventPayload);
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
   if(nextStatus==='ACCEPTED'){
    publishOrderEvent('order:accepted',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
    publishOrderEvent('order:progress',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});

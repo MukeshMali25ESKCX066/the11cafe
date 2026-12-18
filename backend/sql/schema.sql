@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS user_login_activity (
 CREATE TABLE IF NOT EXISTS cafe_tables (
  id INT AUTO_INCREMENT PRIMARY KEY,
  table_name VARCHAR(60) NOT NULL UNIQUE,
+ area ENUM('INDOOR','OUTDOOR') NOT NULL DEFAULT 'INDOOR',
  qr_token CHAR(48) NOT NULL UNIQUE,
  active TINYINT(1) NOT NULL DEFAULT 1,
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -220,6 +221,26 @@ CREATE TABLE IF NOT EXISTS payment_requests (
  INDEX idx_payment_requests_status(status,created_at),
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id) ON DELETE CASCADE,
  FOREIGN KEY (verified_by) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS staff_notifications (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL,
+ event_key VARCHAR(191) NOT NULL,
+ notification_type ENUM('NEW_ORDER','BILL_REQUESTED','CASH_PAYMENT_REQUESTED') NOT NULL,
+ order_id BIGINT NULL,
+ session_id BIGINT NULL,
+ payment_request_id BIGINT NULL,
+ payload JSON NOT NULL,
+ read_at DATETIME NULL,
+ resolved_at DATETIME NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_staff_notifications_event(cafe_id,event_key),
+ INDEX idx_staff_notifications_cafe_pending(cafe_id,resolved_at,created_at),
+ FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
+ FOREIGN KEY (session_id) REFERENCES customer_sessions(id) ON DELETE SET NULL,
+ FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS payments (

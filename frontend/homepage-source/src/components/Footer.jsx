@@ -45,6 +45,11 @@ const quickLinks = [
   },
 
   {
+    name: "Guest Reviews",
+    link: "#reviews",
+  },
+
+  {
     name: "Contact Us",
     link: "#contact",
   },

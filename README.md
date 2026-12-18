@@ -10,7 +10,8 @@ A full-stack cafe website and management system. The public cafe homepage opens 
 - Customer cart reopens after a slip is served; the table session remains active
 - Live Billing with payment verification and controlled session closing
 - Customer Khata with customer records, due bills, payment collection and ledger history
-- Admin/Manager dashboard, menu management, table QR creation and sales reports
+- Admin/Manager dashboard, menu management, Indoor/Outdoor floor plan, table QR creation and sales reports
+- Persistent live order, final-bill and cash-payment notifications with order approval and cash confirmation
 - Optional authenticator-app two-factor authentication with encrypted secrets
 - Google Review link configuration and customer payment flows
 
@@ -41,9 +42,14 @@ cp .env.example .env
 # Set database credentials, JWT_SECRET, TOTP_ENCRYPTION_KEY and (for UPI) UPI_VPA.
 npm install
 npm run migrate
+npm run seed:homepage-menu
 npm run seed
 npm run dev
 ```
+
+`npm run seed:homepage-menu` adds the homepage's 49 menu items and 11 categories to the dashboard. It updates matching item details, prices, categories and images, while preserving stock availability and unrelated menu items. Existing item-specific images are used when present; otherwise, the importer uses an available homepage image for that category.
+
+Run `npm run seed:homepage-menu -- --dry-run` to validate the catalog and image assets without writing to the database.
 
 Backend runs at `http://localhost:5000`. Change the default seeded passwords immediately after first login. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
 
@@ -56,6 +62,12 @@ npm run dev
 
 Open `http://localhost:5173`. Vite proxies `/api` and `/socket.io` to the backend.
 
+## Homepage Google reviews
+
+The homepage Reviews section displays only genuine reviews returned by Google Places API (New); it does not contain sample or manually invented reviews. Replace the `GOOGLE_PLACES_API_KEY` and `GOOGLE_PLACE_ID` placeholders in `backend/.env` and enable Places API (New) for the key. Keep the API key server-side and restrict it in Google Cloud. Until configured, the homepage explains that reviews are unavailable rather than showing fabricated content.
+
+The existing Google review link in **Security** and the customer session-close review prompt remain unchanged. After homepage source changes, run `npm run build` from `frontend/homepage-source`; its build updates `frontend/public/homepage`, which is the homepage embedded by the main app.
+
 ## Customer Khata
 
 Admin and Manager staff can open **Customer Khata** in the dashboard to search customers, view outstanding due, inspect bills and transactions, and collect partial or full payments. Customer names and mobile numbers are required; normalized mobile numbers are unique within each cafe. Customer and ledger data is scoped using the authenticated staff account's cafe ID.
@@ -64,7 +76,7 @@ From **Live Billing**, select **Add unpaid bill to Khata**, find or create the c
 
 When receiving a Khata payment, enter the amount and payment mode. Cash receipt or UPI/card/other payment must be verified before confirmation; a screenshot alone is not proof. Partial payments are allocated oldest-due-bill first, and the server rejects payments above the current balance. The ledger debit/credit totals are the source of truth for customer outstanding balances.
 
-For an existing database, run `npm run migrate` from `backend` before starting the updated API. The migration adds the customer and ledger tables and extends payment/bill statuses while preserving existing bills and transactions.
+For an existing database, run `npm run migrate` from `backend` before starting the updated API. The migration adds the customer, ledger and staff-notification tables, extends payment/bill statuses, and adds a default-Indoor location to existing tables.
 
 ## Order tracking and billing
 
@@ -88,7 +100,7 @@ The repository includes `frontend/vercel.json` for the Vite single-page app and 
 3. In Vercel, set the project Root Directory to `frontend`.
 4. Set `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
 5. Set Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to your Vercel production origin.
-6. Run `npm run migrate` and `npm run seed` in the backend once for the deployed database.
+6. Run `npm run migrate`, `npm run seed:homepage-menu`, and `npm run seed` in the backend once for the deployed database.
 
 Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 

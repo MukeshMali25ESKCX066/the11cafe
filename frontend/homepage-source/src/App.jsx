@@ -34,6 +34,7 @@ import PizzaSection from "./components/PizzaSection";
 import Menu from "./components/Menu";
 import About from "./components/About";
 import Gallery from "./components/Gallery";
+import Reviews from "./components/Reviews";
 import Contact from "./components/Contact";
 import Footer from "./components/Footer";
 
@@ -170,7 +171,11 @@ function App() {
 
           <Gallery />
 
-          {/* SECTION 8 - CONTACT */}
+          {/* SECTION 8 - GUEST REVIEWS */}
+
+          <Reviews />
+
+          {/* SECTION 9 - CONTACT */}
 
           <Contact />
 

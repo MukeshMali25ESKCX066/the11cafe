@@ -1,0 +1,43 @@
+.floor-area-switch {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid #e7efeb;
+  border-radius: 22px;
+  background: #f5faf7;
+}
+
+.floor-area-switch button {
+  padding: 7px 10px;
+  border-radius: 18px;
+  background: transparent;
+  color: #426353;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.floor-area-switch button.active {
+  background: #08764f;
+  color: #fff;
+}
+
+.empty-floor-area {
+  grid-column: 1 / -1;
+  align-self: center;
+  margin: 0;
+  color: #71877d;
+  font-size: 12px;
+  text-align: center;
+}
+
+.table-create-form select {
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid #dfe9e4;
+  border-radius: 8px;
+  background: #fff;
+  color: #153f34;
+  font-size: 12px;
+}
