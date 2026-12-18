@@ -16,6 +16,7 @@ import { pool } from './db.js';
 import {computeOrderProgress, getProgressMilestones} from './order-tracking.js';
 import {allocateCustomerPayment, normalizeMobile} from './customer-ledger.js';
 import {createUpiLink, validUpiReference, validUpiVpa} from './upi-payment.js';
+import {normalizeMenuItemIds} from './menu-domain.js';
 import {
  MAX_NOTIFICATION_REMINDERS,
  NOTIFICATION_REMINDER_INTERVAL_SECONDS,
@@ -2205,6 +2206,34 @@ app.patch('/api/menu/:id',...staff,parseMenuImage,async(req,res)=>{
 app.delete('/api/menu/:id',...staff,async(req,res)=>{
  const id=Number(req.params.id);if(!Number.isInteger(id)||id<1)return res.status(400).json({error:'Invalid menu item ID'});
  const [result]=await pool.query('DELETE FROM menu_items WHERE id=?',[id]);if(!result.affectedRows)return res.status(404).json({error:'Menu item not found'});res.json({ok:true});
+});
+app.delete('/api/menu',...staff,async(req,res)=>{
+ let ids;
+ try{ids=normalizeMenuItemIds(req.body?.ids);}
+ catch(error){return res.status(400).json({error:error.message});}
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [items]=await conn.query(
+   `SELECT id FROM menu_items WHERE id IN (${ids.map(()=>'?').join(',')}) FOR UPDATE`,
+   ids
+  );
+  if(items.length!==ids.length){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Some selected menu items have changed. Refresh the menu and try again.'});
+  }
+  const [result]=await conn.query(
+   `DELETE FROM menu_items WHERE id IN (${ids.map(()=>'?').join(',')})`,
+   ids
+  );
+  await conn.commit();transaction=false;
+  res.json({deleted:Number(result.affectedRows)});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Menu bulk delete rollback failed:',rollbackError);}}
+  console.error('Menu bulk delete failed:',error);
+  res.status(500).json({error:'Could not delete the selected menu items'});
+ }finally{conn.release();}
 });
 
 app.get('/api/menu/imports',...staff,async(_,res)=>{
