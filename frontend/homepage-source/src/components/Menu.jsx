@@ -19,7 +19,11 @@ import {
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 
-import { originalHomepageMenu, withOriginalHomepageMenu } from "../data/menuCatalog.js";
+import {
+  getCategoryFallbackImage,
+  originalHomepageMenu,
+  withOriginalHomepageMenu,
+} from "../data/menuCatalog.js";
 import "../styles/Menu.css";
 
 gsap.registerPlugin(useGSAP);
@@ -50,10 +54,15 @@ function getCategoryIcon(category) {
 
 function FoodImage({ item, categoryIcon }) {
 
+  const [fallbackUsed, setFallbackUsed] =
+    useState(false);
   const [imageError, setImageError] =
     useState(false);
 
-  if (imageError || !item.image) {
+  const primaryImage = item.image || item.fallbackImage;
+  const image = fallbackUsed ? item.fallbackImage : primaryImage;
+
+  if (imageError || !image) {
 
     return (
 
@@ -79,12 +88,18 @@ function FoodImage({ item, categoryIcon }) {
   return (
 
     <img
-      src={item.image}
+      src={image}
       alt={item.name}
       className="menu-food-image"
       loading="lazy"
       decoding="async"
-      onError={() => setImageError(true)}
+      onError={() => {
+        if (!fallbackUsed && item.fallbackImage && item.fallbackImage !== primaryImage) {
+          setFallbackUsed(true);
+        } else {
+          setImageError(true);
+        }
+      }}
     />
 
   );
@@ -153,6 +168,7 @@ function Menu() {
           description: String(item.description || ""),
           price: Number(item.price),
           image: item.image_url || "",
+          fallbackImage: getCategoryFallbackImage(item.category),
         }));
 
         if (items.some((item) => !item.name || !Number.isFinite(item.price))) {

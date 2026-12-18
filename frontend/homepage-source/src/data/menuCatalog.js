@@ -13,8 +13,17 @@ export const originalHomepageMenu = menuData.map((item) => ({
   category: categoryNames.get(item.category) || "Other",
   description: item.description,
   price: item.price,
-  image: categoryImageFallbacks[item.category] || "/images/snacks.jpg",
+  image: item.image || categoryImageFallbacks[item.category] || "/images/snacks.jpg",
+  fallbackImage: categoryImageFallbacks[item.category] || "/images/snacks.jpg",
 }));
+
+export function getCategoryFallbackImage(category) {
+  const normalizedCategory = String(category || "").trim().toLowerCase();
+  const categoryId = [...categoryNames.entries()]
+    .find(([, name]) => name.toLowerCase() === normalizedCategory)?.[0];
+
+  return categoryImageFallbacks[categoryId] || "/images/snacks.jpg";
+}
 
 const originalNames = new Set(
   originalHomepageMenu.map((item) => item.name.trim().toLowerCase()),

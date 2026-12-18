@@ -16,6 +16,7 @@ import PaymentSettings from './PaymentSettings.jsx';
 import BillingSessions from './BillingSessions.jsx';
 import CustomerManagement from './CustomerManagement.jsx';
 import NotificationCenter from './NotificationCenter.jsx';
+import {getCategoryFallbackImage} from '../homepage-source/src/data/menuCatalog.js';
 const MenuImporter=React.lazy(()=>import('./MenuImporter.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
@@ -112,7 +113,7 @@ function MenuAdmin(){
  function openCategory(item=null){setEditingCategoryId(item?.id??null);setCategoryName(item?.name||'');setError('');setCategoryDialog(true)}
  async function saveCategory(event){event.preventDefault();setError('');setMessage('');try{const result=editingCategoryId?await api(`/menu/categories/${editingCategoryId}`,{method:'PATCH',body:JSON.stringify({name:categoryName.trim()})}):await api('/menu/categories',{method:'POST',body:JSON.stringify({name:categoryName.trim()})});setCategoryDialog(false);setCategory(String(result.id));setMessage(editingCategoryId?'Category updated.':'Category added.');await load()}catch(e){setError(e.message)}}
  return <div className="menu-page">
-  <div className="menu-page-heading"><div><h1>Menu Management</h1><p>Manage your cafe menu, prices and availability.</p></div><div className="menu-admin-heading-actions"><Link className="menu-import-shortcut" to="/menu/import">? Smart Import</Link><div className="menu-date"><span>▣</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div>
+  <div className="menu-page-heading"><div><h1>Menu Management</h1><p>Manage your cafe menu, prices and availability.</p></div><div className="menu-admin-heading-actions"><Link className="menu-import-shortcut" to="/menu/import">⇧ Smart Import</Link><div className="menu-date"><span>▣</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div></div>
   <section className="menu-hero"><div><span>THE ELEVEN 11 CAFE</span><h2>Delicious food, great vibes</h2><p>Good Food · Good Mood</p></div><div className="menu-hero-art" aria-hidden="true">☕　🍕</div></section>
   <div className="menu-toolbar"><label className="menu-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search menu items... (e.g. Pizza, Coffee)"/></label><div className="menu-category-tabs"><button className={category==='ALL'?'active':''} onClick={()=>setCategory('ALL')}>▦ All Items</button>{categories.map(item=><button key={item.id} className={String(category)===String(item.id)?'active':''} onClick={()=>setCategory(String(item.id))}>{categoryIcon(item.name)} {item.name}</button>)}</div><button className="primary menu-add-button" onClick={()=>openItem()}>＋ Add Item</button></div>
   {categoryWarning&&<p className="notice menu-message">{categoryWarning}</p>}{error&&<p className="error menu-message">{error}</p>}{message&&<p className="notice menu-message">{message}</p>}
@@ -300,7 +301,17 @@ function CustomerOrderHistory({orders,money,onTrack,trackingOrderId}){
   </article>)}</div>}
  </section>
 }
-
+function CustomerProductImage({item}){
+ const fallback=getCategoryFallbackImage(item.category);
+ const primary=assetUrl(item.image_url)||fallback;
+ const[fallbackUsed,setFallbackUsed]=useState(false),[unavailable,setUnavailable]=useState(false);
+ if(!primary||unavailable)return <span aria-hidden="true">🍽️</span>;
+ const src=fallbackUsed?fallback:primary;
+ return <img src={src} alt={item.name} loading="lazy" decoding="async" onError={()=>{
+  if(!fallbackUsed&&fallback&&fallback!==primary)setFallbackUsed(true);
+  else setUnavailable(true);
+ }}/>;
+}
 function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,eligible}){
  const[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const request=data.payment_request;
@@ -553,7 +564,7 @@ function Customer(){
    <div className="customer-category-sections">{categoryGroups.map(([category,items],index)=><section className="customer-menu-category" id={`customer-category-${index}`} key={category}>
     <div className="customer-category-heading"><div><h2>{category}</h2><span>{items.length} {items.length===1?'item':'items'}</span></div><span aria-hidden="true">›</span></div>
     <div className="customer-food-grid">{items.map(item=><article className="customer-food-card" key={item.id}>
-     <div className="customer-food-image">{item.image_url?<img src={assetUrl(item.image_url)} alt={item.name}/>:<span aria-hidden="true">🍽️</span>}</div>
+     <div className="customer-food-image"><CustomerProductImage item={item}/></div>
      <div className="customer-food-details"><h3>{item.name}</h3>{item.description&&<p>{item.description}</p>}<div className="customer-food-actions"><strong>{money(item.price)}</strong>{cart[item.id]?<div className="customer-card-quantity"><button aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button><span>{cart[item.id]}</span><button aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button></div>:<button className="customer-add-button" onClick={()=>updateQuantity(item.id,1)}>＋ Add</button>}</div></div>
     </article>)}</div>
    </section>)}</div>
@@ -568,7 +579,7 @@ function Customer(){
     <div className="cart-body">
      <section className="cart-items-section" aria-label="Cart items"><div className="cart-items-heading"><div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>{itemCount>0&&<button className="cart-clear-link" onClick={()=>{setCart({});orderRequestId.current=null;setCartError('')}}>Clear cart</button>}</div>
       {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
-       <div className="cart-item-image">{item.image_url?<img src={assetUrl(item.image_url)} alt={item.name}/>:<span aria-hidden="true">🍽️</span>}</div>
+       <div className="cart-item-image"><CustomerProductImage item={item}/></div>
        <div className="cart-item-details"><h4>{item.name}</h4><p>{item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
        <div className="cart-item-quantity" aria-label={`Quantity of ${item.name}`}><button disabled={ordering} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button><span>{cart[item.id]}</span><button disabled={ordering} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button></div>
        <button className="cart-item-remove" disabled={ordering} aria-label={`Remove ${item.name} from cart`} onClick={()=>updateQuantity(item.id,0)}>×</button>
@@ -621,5 +632,5 @@ function DailyHistory(){
 }
 
 function CafeHomepage(){useEffect(()=>{const previousTitle=document.title;document.title='The Eleven 11 Cafe | Sip. Bite. Repeat.';return()=>{document.title=previousTitle}},[]);return <iframe title="The Eleven 11 Cafe homepage" src="/homepage/index.html" allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>}
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer?</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);
