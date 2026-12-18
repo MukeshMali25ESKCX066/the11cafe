@@ -1,0 +1,1156 @@
+/* ==========================================
+   THE ELEVEN 11 CAFE
+   EXPLODING BURGER SECTION
+========================================== */
+
+.burger-section {
+  position: relative;
+
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: #ffffff;
+
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* ==========================================
+   BACKGROUND GRADIENT
+========================================== */
+
+.burger-section::before {
+  content: "";
+
+  position: absolute;
+  inset: 0;
+
+  background: radial-gradient(
+    ellipse at 75% 50%,
+    #ddf5eb 0%,
+    #f5fbf8 35%,
+    #ffffff 75%
+  );
+
+  z-index: -3;
+
+  pointer-events: none;
+}
+
+/* ==========================================
+   BACKGROUND CIRCLE
+========================================== */
+
+.burger-bg-circle {
+  position: absolute;
+
+  top: 50%;
+  left: 73%;
+
+  width: min(45vw, 680px);
+  aspect-ratio: 1;
+
+  transform: translate(-50%, -50%);
+
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.12),
+    rgba(221, 245, 235, 0.25)
+  );
+
+  border-radius: 50%;
+
+  z-index: -2;
+
+  pointer-events: none;
+}
+
+/* ==========================================
+   BACKGROUND TYPOGRAPHY
+========================================== */
+
+.burger-bg-text {
+  position: absolute;
+
+  top: 50%;
+  right: -5%;
+
+  transform: translateY(-50%);
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(140px, 18vw, 340px);
+  font-weight: 800;
+
+  letter-spacing: -12px;
+
+  line-height: 1;
+
+  color: rgba(6, 78, 59, 0.035);
+
+  white-space: nowrap;
+
+  user-select: none;
+  pointer-events: none;
+
+  z-index: -1;
+}
+
+/* ==========================================
+   MAIN CONTAINER
+========================================== */
+
+.burger-container {
+  position: relative;
+
+  width: 88%;
+  max-width: 1440px;
+
+  min-height: 100vh;
+  min-height: 100svh;
+
+  margin: 0 auto;
+
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+
+  align-items: center;
+
+  gap: 40px;
+
+  padding-top: var(--navbar-height);
+  padding-bottom: 70px;
+
+  z-index: 2;
+}
+
+/* ==========================================
+   LEFT SIDE CONTENT
+========================================== */
+
+.burger-content {
+  position: relative;
+
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+
+  z-index: 5;
+}
+
+/* ==========================================
+   BRAND LABEL
+========================================== */
+
+.burger-label {
+  display: flex;
+  align-items: center;
+
+  gap: 15px;
+
+  margin-bottom: 25px;
+
+  font-family: var(--body-font);
+
+  font-size: 12px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+
+  color: var(--secondary);
+}
+
+.burger-label-line {
+  display: inline-block;
+
+  width: 55px;
+  height: 1px;
+
+  background: var(--secondary);
+}
+
+/* ==========================================
+   BURGER HEADING
+========================================== */
+
+.burger-heading {
+  position: relative;
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(55px, 6.2vw, 105px);
+  font-weight: 600;
+
+  line-height: 1.05;
+
+  letter-spacing: -3px;
+
+  color: var(--primary);
+
+  margin-bottom: 28px;
+}
+
+.burger-heading span {
+  color: var(--secondary);
+
+  font-style: italic;
+  font-weight: 500;
+}
+
+.burger-heading em {
+  position: relative;
+
+  color: var(--secondary);
+
+  font-style: italic;
+  font-weight: 500;
+}
+
+.burger-heading em::after {
+  content: "";
+
+  position: absolute;
+
+  bottom: 3px;
+  left: 0;
+
+  width: 100%;
+  height: 12%;
+
+  background: rgba(16, 185, 129, 0.16);
+
+  border-radius: 50%;
+
+  transform: rotate(-3deg);
+
+  z-index: -1;
+}
+
+/* ==========================================
+   BURGER DESCRIPTION
+========================================== */
+
+.burger-description {
+  max-width: 440px;
+
+  font-family: var(--body-font);
+
+  font-size: clamp(15px, 1.2vw, 18px);
+  font-weight: 400;
+
+  line-height: 1.8;
+
+  color: var(--text-secondary);
+
+  margin-bottom: 30px;
+}
+
+/* ==========================================
+   BURGER FEATURES
+========================================== */
+
+.burger-features {
+  display: flex;
+  align-items: center;
+
+  gap: 30px;
+
+  margin-bottom: 35px;
+}
+
+.burger-feature {
+  display: flex;
+  align-items: center;
+
+  gap: 12px;
+}
+
+.burger-feature-icon {
+  width: 48px;
+  height: 48px;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: var(--light-green);
+
+  color: var(--secondary);
+
+  border: 1px solid rgba(6, 78, 59, 0.1);
+
+  border-radius: 50%;
+
+  transition: var(--transition);
+}
+
+.burger-feature:hover .burger-feature-icon {
+  background: var(--primary);
+
+  color: var(--white);
+
+  transform: translateY(-5px) rotate(-8deg);
+
+  box-shadow: var(--shadow-medium);
+}
+
+.burger-feature span {
+  font-family: var(--body-font);
+
+  font-size: 14px;
+  font-weight: 500;
+
+  color: var(--text-secondary);
+
+  white-space: nowrap;
+}
+
+/* ==========================================
+   ACTION BUTTONS
+========================================== */
+
+.burger-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+
+  gap: 16px;
+}
+
+.burger-buttons .btn-primary,
+.burger-buttons .btn-secondary {
+  min-height: 55px;
+}
+
+/* ==========================================
+   RIGHT SIDE BURGER VISUAL
+========================================== */
+
+.burger-visual {
+  position: relative;
+
+  width: 100%;
+  height: 75vh;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  isolation: isolate;
+}
+
+/* ==========================================
+   BACKGROUND ANIMATED RINGS
+========================================== */
+
+.burger-ring {
+  position: absolute;
+
+  top: 50%;
+  left: 50%;
+
+  transform: translate(-50%, -50%);
+
+  aspect-ratio: 1;
+
+  border-radius: 50%;
+
+  pointer-events: none;
+
+  z-index: -1;
+}
+
+.burger-ring-one {
+  width: 75%;
+
+  border: 1px solid rgba(6, 78, 59, 0.12);
+}
+
+.burger-ring-two {
+  width: 90%;
+
+  border: 1px solid rgba(6, 78, 59, 0.08);
+}
+
+.burger-ring-three {
+  width: 105%;
+
+  border: 1px dashed rgba(6, 78, 59, 0.12);
+
+  animation: burgerRingRotation 50s linear infinite;
+}
+
+@keyframes burgerRingRotation {
+
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+
+}
+
+/* ==========================================
+   MAIN BURGER WRAPPER
+========================================== */
+
+.burger-wrapper {
+  position: relative;
+
+  width: min(40vw, 49svh, 520px);
+
+  aspect-ratio: 1;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  transform-origin: center center;
+
+  will-change: transform;
+
+  overflow: visible;
+
+  z-index: 5;
+}
+
+/* ==========================================
+   ALL BURGER LAYERS
+========================================== */
+
+.burger-layer {
+  position: absolute;
+
+  inset: 0;
+
+  width: 100%;
+  height: 100%;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  transform-origin: center center;
+
+  will-change: transform;
+
+  pointer-events: none;
+  user-select: none;
+
+  backface-visibility: hidden;
+}
+
+.burger-layer-image {
+  display: block;
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+
+  pointer-events: none;
+  user-select: none;
+
+  filter: drop-shadow(
+    0 8px 10px rgba(70, 35, 15, 0.12)
+  );
+}
+
+/* ==========================================
+   INDIVIDUAL INGREDIENT STYLING
+========================================== */
+
+/* Top Bun */
+
+.top-bun .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 12px 15px rgba(110, 60, 20, 0.15)
+  );
+}
+
+/* Fresh Lettuce */
+
+.lettuce .burger-layer-image {
+  width: 102%;
+
+  max-width: none;
+
+  filter: drop-shadow(
+    0 6px 8px rgba(36, 85, 20, 0.12)
+  );
+}
+
+/* Tomato */
+
+.tomato .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 6px 8px rgba(160, 30, 20, 0.12)
+  );
+}
+
+/* Cheese */
+
+.cheese .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 6px 8px rgba(200, 130, 20, 0.15)
+  );
+}
+
+/* Veg Patty */
+
+.patty .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 10px 12px rgba(90, 40, 15, 0.18)
+  );
+}
+
+/* Onion */
+
+.onion .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 5px 7px rgba(110, 35, 85, 0.12)
+  );
+}
+
+/* Bottom Bun */
+
+.bottom-bun .burger-layer-image {
+  width: 100%;
+
+  filter: drop-shadow(
+    0 15px 18px rgba(90, 45, 15, 0.2)
+  );
+}
+
+/* ==========================================
+   REALISTIC BURGER SHADOW
+========================================== */
+
+.burger-shadow {
+  position: absolute;
+
+  top: 78%;
+  left: 50%;
+
+  width: 60%;
+  height: 7%;
+
+  transform: translateX(-50%);
+
+  background: radial-gradient(
+    ellipse,
+    rgba(63, 35, 15, 0.26),
+    rgba(63, 35, 15, 0.12),
+    transparent 75%
+  );
+
+  border-radius: 50%;
+
+  filter: blur(15px);
+
+  transform-origin: center;
+
+  pointer-events: none;
+
+  z-index: 1;
+}
+
+/* ==========================================
+   PREMIUM PRICE BADGE
+========================================== */
+
+.burger-price {
+  position: absolute;
+
+  bottom: 12%;
+  right: 2%;
+
+  width: 140px;
+  height: 140px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  gap: 5px;
+
+  background: var(--primary);
+
+  color: var(--white);
+
+  border-radius: 50%;
+
+  transform: rotate(10deg);
+
+  box-shadow:
+    0 20px 50px rgba(6, 78, 59, 0.22);
+
+  pointer-events: none;
+
+  z-index: 10;
+}
+
+.burger-price::before {
+  content: "";
+
+  position: absolute;
+
+  inset: 8px;
+
+  border: 1px dashed rgba(255, 255, 255, 0.5);
+
+  border-radius: 50%;
+}
+
+.burger-price span {
+  font-family: var(--body-font);
+
+  font-size: 11px;
+  font-weight: 500;
+
+  color: #ddf5eb;
+
+  letter-spacing: 0.3px;
+}
+
+.burger-price h3 {
+  font-family: var(--heading-font);
+
+  font-size: 42px;
+  font-weight: 600;
+
+  line-height: 1;
+
+  color: var(--white);
+}
+
+/* ==========================================
+   FLOATING DECORATIVE LEAVES
+========================================== */
+
+.burger-leaf {
+  position: absolute;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  color: var(--secondary);
+
+  pointer-events: none;
+  user-select: none;
+
+  z-index: 1;
+}
+
+.burger-leaf-one {
+  top: 18%;
+  left: 48%;
+
+  opacity: 0.2;
+
+  transform: rotate(-30deg);
+}
+
+.burger-leaf-two {
+  top: 15%;
+  right: 5%;
+
+  opacity: 0.15;
+
+  transform: rotate(45deg);
+}
+
+.burger-leaf-three {
+  bottom: 15%;
+  left: 45%;
+
+  opacity: 0.22;
+
+  transform: rotate(-50deg);
+}
+
+/* ==========================================
+   SCROLL INDICATOR
+========================================== */
+
+.burger-scroll {
+  position: absolute;
+
+  bottom: 25px;
+  left: 50%;
+
+  transform: translateX(-50%);
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  gap: 10px;
+
+  color: var(--secondary);
+
+  pointer-events: none;
+
+  z-index: 12;
+}
+
+.burger-scroll span {
+  font-size: 10px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+
+  white-space: nowrap;
+}
+
+.burger-scroll svg {
+  animation: burgerScrollArrow 1.8s ease-in-out infinite;
+}
+
+@keyframes burgerScrollArrow {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(8px);
+  }
+
+}
+
+/* ==========================================
+   LAPTOP RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 1400px) {
+
+  .burger-container {
+    gap: 30px;
+  }
+
+  .burger-heading {
+    font-size: clamp(52px, 5.8vw, 88px);
+  }
+
+  .burger-price {
+    width: 120px;
+    height: 120px;
+  }
+
+  .burger-price h3 {
+    font-size: 36px;
+  }
+
+  .burger-description {
+    max-width: 400px;
+  }
+
+}
+
+/* ==========================================
+   SMALL LAPTOP
+========================================== */
+
+@media screen and (max-width: 1200px) {
+
+  .burger-container {
+    width: 90%;
+    gap: 25px;
+  }
+
+  .burger-heading {
+    font-size: clamp(48px, 6vw, 75px);
+  }
+
+  .burger-label {
+    font-size: 11px;
+    letter-spacing: 3px;
+  }
+
+  .burger-description {
+    font-size: 16px;
+  }
+
+  .burger-features {
+    gap: 20px;
+  }
+
+  .burger-buttons {
+    gap: 12px;
+  }
+
+  .burger-buttons .btn-primary,
+  .burger-buttons .btn-secondary {
+    padding: 15px 23px;
+  }
+
+}
+
+/* ==========================================
+   TABLET
+========================================== */
+
+@media screen and (max-width: 992px) {
+
+  .burger-heading {
+    font-size: clamp(42px, 6vw, 65px);
+    letter-spacing: -2px;
+  }
+
+  .burger-description {
+    font-size: 15px;
+  }
+
+  .burger-wrapper {
+    width: min(42vw, 46svh);
+  }
+
+  .burger-feature-icon {
+    width: 42px;
+    height: 42px;
+  }
+
+  .burger-feature span {
+    font-size: 12px;
+  }
+
+  .burger-features {
+    gap: 15px;
+  }
+
+  .burger-price {
+    width: 105px;
+    height: 105px;
+  }
+
+  .burger-price h3 {
+    font-size: 31px;
+  }
+
+  .burger-price span {
+    font-size: 9px;
+  }
+
+  .burger-buttons .btn-primary,
+  .burger-buttons .btn-secondary {
+    padding: 13px 18px;
+    font-size: 13px;
+  }
+
+}
+
+/* ==========================================
+   MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 767px) {
+
+  .burger-section::before {
+    background: radial-gradient(
+      ellipse at 50% 30%,
+      #ddf5eb,
+      #f5fbf8 38%,
+      #ffffff 75%
+    );
+  }
+
+  .burger-container {
+    width: 92%;
+
+    grid-template-columns: 1fr;
+
+    gap: 15px;
+
+    padding-top: 75px;
+    padding-bottom: 65px;
+  }
+
+  .burger-visual {
+    grid-row: 1;
+
+    width: 100%;
+    height: 42svh;
+  }
+
+  .burger-wrapper {
+    width: min(68vw, 29svh, 300px);
+  }
+
+  .burger-content {
+    grid-row: 2;
+
+    align-items: center;
+    text-align: center;
+  }
+
+  .burger-heading {
+    font-size: clamp(42px, 9vw, 65px);
+
+    line-height: 1.08;
+
+    margin-bottom: 15px;
+  }
+
+  .burger-heading br {
+    display: none;
+  }
+
+  .burger-heading span,
+  .burger-heading em {
+    margin-inline: 5px;
+  }
+
+  .burger-label {
+    font-size: 10px;
+    letter-spacing: 3px;
+
+    margin-bottom: 15px;
+  }
+
+  .burger-label-line {
+    width: 30px;
+  }
+
+  .burger-description {
+    max-width: 380px;
+
+    font-size: 14px;
+    line-height: 1.6;
+
+    margin-bottom: 20px;
+  }
+
+  .burger-features {
+    justify-content: center;
+
+    gap: 25px;
+
+    margin-bottom: 22px;
+  }
+
+  .burger-buttons {
+    justify-content: center;
+  }
+
+  .burger-buttons .btn-primary,
+  .burger-buttons .btn-secondary {
+    min-height: 46px;
+    padding: 13px 20px;
+  }
+
+  .burger-bg-circle {
+    top: 28%;
+    left: 50%;
+
+    width: 80vw;
+  }
+
+  .burger-bg-text {
+    top: 27%;
+    right: 50%;
+
+    transform: translate(50%, -50%);
+
+    font-size: 26vw;
+    letter-spacing: -6px;
+  }
+
+  .burger-price {
+    width: 95px;
+    height: 95px;
+
+    right: 6%;
+    bottom: 8%;
+  }
+
+  .burger-price h3 {
+    font-size: 28px;
+  }
+
+  .burger-price span {
+    font-size: 8px;
+  }
+
+  .burger-ring {
+    max-width: 350px;
+  }
+
+  .burger-leaf-one {
+    top: 14%;
+    left: 10%;
+  }
+
+  .burger-leaf-two {
+    top: 20%;
+    right: 8%;
+  }
+
+  .burger-leaf-three {
+    bottom: 52%;
+    left: 6%;
+  }
+
+  .burger-leaf svg {
+    width: 38px;
+    height: 38px;
+  }
+
+  .burger-scroll {
+    bottom: 18px;
+  }
+
+  .burger-scroll span {
+    font-size: 9px;
+    letter-spacing: 3px;
+  }
+
+}
+
+/* ==========================================
+   SMALL MOBILE
+========================================== */
+
+@media screen and (max-width: 480px) {
+
+  .burger-container {
+    padding-top: 70px;
+    padding-bottom: 60px;
+
+    gap: 12px;
+  }
+
+  .burger-visual {
+    height: 40svh;
+  }
+
+  .burger-wrapper {
+    width: min(70vw, 28svh, 270px);
+  }
+
+  .burger-heading {
+    font-size: clamp(36px, 9vw, 48px);
+
+    letter-spacing: -1.5px;
+  }
+
+  .burger-description {
+    font-size: 14px;
+    max-width: 330px;
+  }
+
+  .burger-price {
+    width: 85px;
+    height: 85px;
+
+    right: 3%;
+  }
+
+  .burger-price::before {
+    inset: 5px;
+  }
+
+  .burger-price h3 {
+    font-size: 26px;
+  }
+
+  .burger-feature-icon {
+    width: 38px;
+    height: 38px;
+  }
+
+  .burger-feature-icon svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .burger-feature span {
+    font-size: 12px;
+  }
+
+  .burger-buttons {
+    gap: 10px;
+  }
+
+  .burger-buttons .btn-primary,
+  .burger-buttons .btn-secondary {
+    padding: 12px 16px;
+    font-size: 12px;
+    gap: 7px;
+  }
+
+}
+
+/* ==========================================
+   SHORT LAPTOP SCREEN
+========================================== */
+
+@media screen and (min-width: 768px)
+and (max-height: 800px) {
+
+  .burger-heading {
+    font-size: clamp(45px, 5vw, 72px);
+
+    margin-bottom: 20px;
+  }
+
+  .burger-label {
+    margin-bottom: 18px;
+  }
+
+  .burger-description {
+    font-size: 15px;
+    margin-bottom: 22px;
+  }
+
+  .burger-features {
+    margin-bottom: 25px;
+  }
+
+  .burger-scroll {
+    bottom: 15px;
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  .burger-ring-three,
+  .burger-scroll svg {
+    animation: none;
+  }
+
+  .burger-feature-icon {
+    transition: none;
+  }
+
+  .burger-scroll {
+    display: none;
+  }
+
+}

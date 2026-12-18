@@ -1,0 +1,666 @@
+/* ==========================================
+   THE ELEVEN 11 CAFE
+   PREMIUM NAVBAR
+========================================== */
+
+.navbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+
+  width: 100%;
+  height: var(--navbar-height);
+
+  z-index: 1000;
+
+  background: transparent;
+
+  transition:
+    background 0.4s ease,
+    box-shadow 0.4s ease,
+    height 0.4s ease;
+}
+
+/* ==========================================
+   NAVBAR SCROLL EFFECT
+========================================== */
+
+.navbar-scrolled,
+.navbar-open {
+  background: rgba(255, 255, 255, 0.92);
+
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+
+  box-shadow: 0 8px 35px rgba(6, 78, 59, 0.07);
+
+  border-bottom: 1px solid rgba(6, 78, 59, 0.08);
+}
+
+/* ==========================================
+   NAVBAR CONTAINER
+========================================== */
+
+.navbar-container {
+  position: relative;
+
+  width: 90%;
+  max-width: 1440px;
+  height: 100%;
+
+  margin: 0 auto;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  z-index: 1003;
+}
+
+/* ==========================================
+   PREMIUM LOGO
+========================================== */
+
+.navbar-logo {
+  display: flex;
+  align-items: center;
+
+  flex-shrink: 0;
+
+  text-decoration: none;
+}
+
+.navbar-logo-image {
+  display: block;
+  width: 76px;
+  height: 76px;
+  object-fit: contain;
+  border-radius: 50%;
+  transition: var(--transition);
+}
+
+.navbar-logo:hover .navbar-logo-image {
+  transform: scale(1.04);
+}
+
+/* ==========================================
+   DESKTOP NAVIGATION
+========================================== */
+
+.desktop-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+
+  gap: clamp(22px, 3vw, 48px);
+
+  list-style: none;
+}
+
+.nav-link {
+  position: relative;
+
+  display: inline-flex;
+  align-items: center;
+
+  padding: 10px 0;
+
+  color: var(--text-primary);
+
+  font-family: var(--body-font);
+  font-size: 15px;
+  font-weight: 500;
+
+  white-space: nowrap;
+
+  transition: color 0.3s ease;
+}
+
+/* ==========================================
+   ANIMATED UNDERLINE
+========================================== */
+
+.nav-link::after {
+  content: "";
+
+  position: absolute;
+
+  bottom: 3px;
+  left: 0;
+
+  width: 100%;
+  height: 2px;
+
+  background: var(--secondary);
+
+  border-radius: 20px;
+
+  transform: scaleX(0);
+  transform-origin: right;
+
+  transition: transform 0.4s
+    cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.nav-link:hover::after,
+.nav-link.active::after {
+  transform: scaleX(1);
+  transform-origin: left;
+}
+
+.nav-link:hover {
+  color: var(--secondary);
+}
+
+.nav-link.active {
+  color: var(--secondary);
+  font-weight: 600;
+}
+
+/* ==========================================
+   NAVBAR ACTIONS
+========================================== */
+
+.navbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  gap: 18px;
+
+  flex-shrink: 0;
+}
+
+/* ==========================================
+   PREMIUM CALL BUTTON
+========================================== */
+
+.navbar-call-btn {
+  position: relative;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  gap: 10px;
+
+  padding: 15px 25px;
+
+  background: var(--primary);
+  color: var(--white);
+
+  border: 1px solid var(--primary);
+
+  border-radius: 100px;
+
+  font-family: var(--body-font);
+  font-size: 14px;
+  font-weight: 600;
+
+  white-space: nowrap;
+
+  overflow: hidden;
+
+  transition: var(--transition);
+}
+
+.navbar-call-btn::before {
+  content: "";
+
+  position: absolute;
+
+  top: 0;
+  left: -120%;
+
+  width: 70%;
+  height: 100%;
+
+  background: linear-gradient(
+    100deg,
+    transparent,
+    rgba(255, 255, 255, 0.15),
+    transparent
+  );
+
+  transform: skewX(-20deg);
+
+  transition: left 0.7s ease;
+}
+
+.navbar-call-btn:hover::before {
+  left: 150%;
+}
+
+.navbar-call-btn:hover {
+  background: var(--secondary);
+
+  border-color: var(--secondary);
+
+  transform: translateY(-3px);
+
+  box-shadow: 0 12px 28px
+    rgba(6, 78, 59, 0.2);
+}
+
+.navbar-call-btn:active {
+  transform: scale(0.96);
+}
+
+.navbar-call-btn .call-arrow {
+  transition: transform 0.35s ease;
+}
+
+.navbar-call-btn:hover .call-arrow {
+  transform: translate(3px, -3px);
+}
+
+/* ==========================================
+   HAMBURGER BUTTON
+========================================== */
+
+.hamburger-btn {
+  display: none;
+
+  align-items: center;
+  justify-content: center;
+
+  width: 46px;
+  height: 46px;
+
+  background: var(--light-green);
+
+  color: var(--primary);
+
+  border: 1px solid rgba(6, 78, 59, 0.1);
+
+  border-radius: 50%;
+
+  cursor: pointer;
+
+  transition: var(--transition);
+}
+
+.hamburger-btn:hover {
+  background: var(--mint);
+}
+
+.hamburger-active {
+  background: var(--primary);
+  color: var(--white);
+
+  transform: rotate(90deg);
+}
+
+.hamburger-active:hover {
+  background: var(--secondary);
+}
+
+/* ==========================================
+   MOBILE NAVIGATION
+========================================== */
+
+.mobile-nav {
+  display: none;
+}
+
+.nav-overlay {
+  display: none;
+}
+
+/* ==========================================
+   SMALL DESKTOP
+========================================== */
+
+@media screen and (max-width: 1200px) {
+
+  .navbar-container {
+    width: 92%;
+  }
+
+  .nav-links {
+    gap: 24px;
+  }
+
+  .nav-link {
+    font-size: 14px;
+  }
+
+  .navbar-call-btn {
+    padding: 14px 20px;
+  }
+
+}
+
+/* ==========================================
+   TABLET & MOBILE NAVBAR
+========================================== */
+
+@media screen and (max-width: 992px) {
+
+  .desktop-nav {
+    display: none;
+  }
+
+  .hamburger-btn {
+    display: flex;
+  }
+
+  .navbar-container {
+    width: 90%;
+  }
+
+  .navbar-actions {
+    gap: 12px;
+  }
+
+  /* Mobile Menu Panel */
+
+  .mobile-nav {
+    display: block;
+
+    position: absolute;
+
+    top: 100%;
+    right: 0;
+
+    width: min(420px, 100%);
+
+    height: calc(100dvh - var(--navbar-height));
+
+    background: var(--white);
+
+    padding: 40px 30px;
+
+    overflow-y: auto;
+    overscroll-behavior: contain;
+
+    z-index: 1002;
+
+    transform: translateX(105%);
+
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+
+    transition:
+      transform 0.55s cubic-bezier(0.77, 0, 0.175, 1),
+      opacity 0.4s ease,
+      visibility 0.55s;
+
+    box-shadow: -15px 20px 50px
+      rgba(6, 78, 59, 0.08);
+  }
+
+  .mobile-nav-active {
+    transform: translateX(0);
+
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .mobile-nav-container {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+
+    min-height: 100%;
+
+    gap: 60px;
+  }
+
+  /* Mobile Navigation Links */
+
+  .mobile-nav-links {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mobile-nav-links li {
+    opacity: 0;
+
+    transform: translateX(35px);
+
+    transition:
+      opacity 0.5s ease,
+      transform 0.5s ease;
+  }
+
+  .mobile-nav-active .mobile-nav-links li {
+    opacity: 1;
+
+    transform: translateX(0);
+  }
+
+  .mobile-nav-link {
+    display: flex;
+    align-items: center;
+
+    gap: 15px;
+
+    padding: 22px 0;
+
+    border-bottom: 1px solid
+      rgba(6, 78, 59, 0.1);
+
+    font-family: var(--heading-font);
+    font-size: 32px;
+    font-weight: 500;
+
+    color: var(--primary);
+
+    transition: var(--transition);
+  }
+
+  .mobile-nav-link:hover,
+  .mobile-nav-link.active {
+    color: var(--secondary);
+
+    padding-left: 8px;
+  }
+
+  .mobile-link-number {
+    font-family: var(--body-font);
+
+    font-size: 12px;
+    font-weight: 500;
+
+    color: var(--secondary);
+  }
+
+  .mobile-nav-link svg {
+    margin-left: auto;
+
+    transition: transform 0.35s ease;
+  }
+
+  .mobile-nav-link:hover svg {
+    transform: translate(3px, -3px);
+  }
+
+  /* Mobile Contact Information */
+
+  .mobile-contact {
+    display: flex;
+    flex-direction: column;
+
+    gap: 18px;
+
+    padding-bottom: 25px;
+  }
+
+  .mobile-contact p {
+    font-size: 11px;
+    font-weight: 600;
+
+    letter-spacing: 3px;
+
+    color: var(--text-secondary);
+  }
+
+  .mobile-phone {
+    display: flex;
+    align-items: center;
+
+    gap: 12px;
+
+    font-size: 20px;
+    font-weight: 600;
+
+    color: var(--primary);
+  }
+
+  .mobile-location {
+    display: flex;
+    align-items: center;
+
+    gap: 8px;
+
+    color: var(--secondary);
+
+    font-size: 15px;
+    font-weight: 500;
+  }
+
+  /* Background Overlay */
+
+  .nav-overlay {
+    display: block;
+
+    position: absolute;
+
+    top: 100%;
+    left: 0;
+
+    width: 100%;
+
+    height: calc(100dvh - var(--navbar-height));
+
+    background: rgba(3, 45, 35, 0.25);
+
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+
+    z-index: 1001;
+
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+
+    transition: 0.4s ease;
+  }
+
+  .overlay-active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+}
+
+/* ==========================================
+   MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 768px) {
+
+  .navbar-logo-image {
+    width: 62px;
+    height: 62px;
+  }
+
+  .navbar-call-btn {
+    padding: 13px 18px;
+
+    font-size: 13px;
+  }
+
+}
+
+/* ==========================================
+   SMALL MOBILE
+========================================== */
+
+@media screen and (max-width: 576px) {
+
+  .navbar-container {
+    width: 90%;
+  }
+
+  .navbar-call-btn {
+    display: none;
+  }
+
+  .hamburger-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  .hamburger-btn svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .mobile-nav {
+    width: 100%;
+
+    padding: 25px;
+  }
+
+  .mobile-nav-link {
+    font-size: 29px;
+
+    padding: 20px 0;
+  }
+
+  .mobile-contact {
+    gap: 15px;
+  }
+
+  .mobile-phone {
+    font-size: 18px;
+  }
+
+}
+
+/* ==========================================
+   EXTRA SMALL MOBILE
+========================================== */
+
+@media screen and (max-width: 380px) {
+
+  .navbar-logo-image {
+    width: 58px;
+    height: 58px;
+  }
+
+  .mobile-nav-link {
+    font-size: 26px;
+  }
+
+  .mobile-nav {
+    padding: 20px;
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  .navbar,
+  .navbar *,
+  .navbar *::before,
+  .navbar *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+
+}

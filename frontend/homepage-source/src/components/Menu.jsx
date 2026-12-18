@@ -1,0 +1,898 @@
+import {
+  useState,
+  useMemo,
+  useRef,
+} from "react";
+
+import {
+  Search,
+  X,
+  Phone,
+  ArrowUpRight,
+  ChevronDown,
+  Star,
+  SlidersHorizontal,
+  RotateCcw,
+  UtensilsCrossed,
+} from "lucide-react";
+
+import gsap from "gsap";
+import { useGSAP } from "@gsap/react";
+
+import {
+  menuData,
+  categories,
+} from "../data/menuData";
+
+import "../styles/Menu.css";
+
+gsap.registerPlugin(useGSAP);
+
+// ==========================================
+// FOOD IMAGE WITH FALLBACK
+// ==========================================
+
+function FoodImage({ item, categoryIcon }) {
+
+  const [imageError, setImageError] =
+    useState(false);
+
+  if (imageError || !item.image) {
+
+    return (
+
+      <div className="menu-image-fallback">
+
+        <span
+          className="fallback-emoji"
+          aria-hidden="true"
+        >
+          {categoryIcon || "🍽️"}
+        </span>
+
+        <span className="fallback-brand">
+          THE ELEVEN 11 CAFE
+        </span>
+
+      </div>
+
+    );
+
+  }
+
+  return (
+
+    <img
+      src={item.image}
+      alt={item.name}
+      className="menu-food-image"
+      loading="lazy"
+      decoding="async"
+      onError={() => setImageError(true)}
+    />
+
+  );
+
+}
+
+// ==========================================
+// MAIN MENU COMPONENT
+// ==========================================
+
+function Menu() {
+
+  // ========================================
+  // REFS
+  // ========================================
+
+  const menuRef = useRef(null);
+  const gridRef = useRef(null);
+  const searchRef = useRef(null);
+
+  // ========================================
+  // STATES
+  // ========================================
+
+  const [activeCategory, setActiveCategory] =
+    useState("all");
+
+  const [searchQuery, setSearchQuery] =
+    useState("");
+
+  const [sortBy, setSortBy] =
+    useState("default");
+
+  const [visibleCount, setVisibleCount] =
+    useState(8);
+
+  // ========================================
+  // SEARCH AND CATEGORY FILTER
+  // ========================================
+
+  const filteredItems = useMemo(() => {
+
+    let result = [...menuData];
+
+    // Category Filter
+
+    if (activeCategory !== "all") {
+
+      result = result.filter(
+        (item) => item.category === activeCategory
+      );
+
+    }
+
+    // Search Filter
+
+    const query = searchQuery
+      .trim()
+      .toLowerCase();
+
+    if (query) {
+
+      result = result.filter((item) => {
+
+        const category = categories.find(
+          (category) =>
+            category.id === item.category
+        );
+
+        return (
+
+          item.name
+            .toLowerCase()
+            .includes(query)
+
+          ||
+
+          item.description
+            .toLowerCase()
+            .includes(query)
+
+          ||
+
+          category?.name
+            .toLowerCase()
+            .includes(query)
+
+        );
+
+      });
+
+    }
+
+    // Price Sorting
+
+    if (sortBy === "low-high") {
+
+      result.sort(
+        (a, b) => a.price - b.price
+      );
+
+    }
+
+    if (sortBy === "high-low") {
+
+      result.sort(
+        (a, b) => b.price - a.price
+      );
+
+    }
+
+    // Alphabetical Sorting
+
+    if (sortBy === "a-z") {
+
+      result.sort(
+        (a, b) => a.name.localeCompare(b.name)
+      );
+
+    }
+
+    // Featured First
+
+    if (sortBy === "featured") {
+
+      result.sort(
+        (a, b) =>
+          Number(b.featured) -
+          Number(a.featured)
+      );
+
+    }
+
+    return result;
+
+  }, [activeCategory, searchQuery, sortBy]);
+
+  // ========================================
+  // VISIBLE FOOD ITEMS
+  // ========================================
+
+  const visibleItems = filteredItems.slice(
+    0,
+    visibleCount
+  );
+
+  // ========================================
+  // CATEGORY CHANGE
+  // ========================================
+
+  const handleCategoryChange = (categoryId) => {
+
+    setActiveCategory(categoryId);
+
+    setVisibleCount(8);
+
+  };
+
+  // ========================================
+  // SEARCH CHANGE
+  // ========================================
+
+  const handleSearch = (event) => {
+
+    setSearchQuery(event.target.value);
+
+    setVisibleCount(8);
+
+  };
+
+  // ========================================
+  // SORT CHANGE
+  // ========================================
+
+  const handleSortChange = (event) => {
+
+    setSortBy(event.target.value);
+
+    setVisibleCount(8);
+
+  };
+
+  // ========================================
+  // CLEAR SEARCH
+  // ========================================
+
+  const clearSearch = () => {
+
+    setSearchQuery("");
+
+    setVisibleCount(8);
+
+    searchRef.current?.focus();
+
+  };
+
+  // ========================================
+  // RESET ALL FILTERS
+  // ========================================
+
+  const resetFilters = () => {
+
+    setActiveCategory("all");
+
+    setSearchQuery("");
+
+    setSortBy("default");
+
+    setVisibleCount(8);
+
+  };
+
+  // ========================================
+  // LOAD MORE
+  // ========================================
+
+  const loadMore = () => {
+
+    setVisibleCount(
+      (previous) => previous + 8
+    );
+
+  };
+
+  // ========================================
+  // CATEGORY COUNT
+  // ========================================
+
+  const getCategoryCount = (categoryId) => {
+
+    if (categoryId === "all") {
+
+      return menuData.length;
+
+    }
+
+    return menuData.filter(
+      (item) => item.category === categoryId
+    ).length;
+
+  };
+
+  // ========================================
+  // GSAP CARD ANIMATION
+  // ========================================
+
+  useGSAP(
+    () => {
+
+      if (!gridRef.current) return;
+
+      const cards =
+        gridRef.current.querySelectorAll(
+          ".menu-card"
+        );
+
+      if (!cards.length) return;
+
+      if (
+        window.matchMedia(
+          "(prefers-reduced-motion: reduce)"
+        ).matches
+      ) {
+        return;
+      }
+
+      gsap.fromTo(
+
+        cards,
+
+        {
+          opacity: 0,
+          y: 28,
+          scale: 0.97,
+        },
+
+        {
+          opacity: 1,
+          y: 0,
+          scale: 1,
+
+          duration: 0.45,
+
+          stagger: {
+            amount: 0.35,
+          },
+
+          ease: "power3.out",
+
+          clearProps: "transform,opacity",
+        }
+
+      );
+
+    },
+
+    {
+      scope: menuRef,
+
+      dependencies: [
+        activeCategory,
+        searchQuery,
+        sortBy,
+        visibleCount,
+      ],
+
+      revertOnUpdate: true,
+    }
+
+  );
+
+  // ========================================
+  // MENU JSX
+  // ========================================
+
+  return (
+
+    <section
+      className="menu-section"
+      id="menu"
+      ref={menuRef}
+    >
+
+      {/* BACKGROUND DESIGN */}
+
+      <div
+        className="menu-background-circle"
+        aria-hidden="true"
+      ></div>
+
+      <div
+        className="menu-background-text"
+        aria-hidden="true"
+      >
+        MENU
+      </div>
+
+      <div className="menu-container">
+
+        {/* ==================================
+            MENU HEADING
+        ================================== */}
+
+        <div className="menu-header">
+
+          <div className="menu-label">
+
+            <span className="menu-label-line"></span>
+
+            THE ELEVEN 11 CAFE
+
+            <span className="menu-label-line"></span>
+
+          </div>
+
+          <h2 className="menu-title">
+
+            Explore Our{" "}
+
+            <span>Menu.</span>
+
+          </h2>
+
+          <p className="menu-description">
+
+            From a warm cup of chai to a cheesy
+            slice of pizza, find something for
+            every craving.
+
+          </p>
+
+        </div>
+
+        {/* ==================================
+            SEARCH AND SORT BAR
+        ================================== */}
+
+        <div className="menu-toolbar">
+
+          {/* Search Box */}
+
+          <div className="menu-search">
+
+            <Search
+              size={22}
+              strokeWidth={1.8}
+              className="menu-search-icon"
+            />
+
+            <input
+              ref={searchRef}
+              type="search"
+              placeholder="Search pizza, coffee, burger..."
+              value={searchQuery}
+              onChange={handleSearch}
+              aria-label="Search food items"
+            />
+
+            {searchQuery && (
+
+              <button
+                type="button"
+                className="search-clear-btn"
+                onClick={clearSearch}
+                aria-label="Clear search"
+              >
+
+                <X size={18} />
+
+              </button>
+
+            )}
+
+          </div>
+
+          {/* Sort Dropdown */}
+
+          <div className="menu-sort">
+
+            <SlidersHorizontal
+              size={19}
+              strokeWidth={1.8}
+            />
+
+            <select
+              value={sortBy}
+              onChange={handleSortChange}
+              aria-label="Sort menu items"
+            >
+
+              <option value="default">
+                Default Order
+              </option>
+
+              <option value="featured">
+                Featured First
+              </option>
+
+              <option value="low-high">
+                Price: Low to High
+              </option>
+
+              <option value="high-low">
+                Price: High to Low
+              </option>
+
+              <option value="a-z">
+                Name: A to Z
+              </option>
+
+            </select>
+
+            <ChevronDown
+              size={18}
+              className="sort-arrow"
+            />
+
+          </div>
+
+        </div>
+
+        {/* ==================================
+            CATEGORY FILTERS
+        ================================== */}
+
+        <div
+          className="menu-categories"
+          role="group"
+          aria-label="Food categories"
+        >
+
+          {categories.map((category) => (
+
+            <button
+              type="button"
+              key={category.id}
+              className={`category-btn ${
+                activeCategory === category.id
+                  ? "category-active"
+                  : ""
+              }`}
+              onClick={() =>
+                handleCategoryChange(category.id)
+              }
+              aria-pressed={
+                activeCategory === category.id
+              }
+            >
+
+              <span
+                className="category-icon"
+                aria-hidden="true"
+              >
+                {category.icon}
+              </span>
+
+              <span className="category-name">
+
+                {category.name}
+
+              </span>
+
+              <span className="category-count">
+
+                {getCategoryCount(category.id)}
+
+              </span>
+
+            </button>
+
+          ))}
+
+        </div>
+
+        {/* ==================================
+            SEARCH RESULTS INFO
+        ================================== */}
+
+        <div className="menu-results-bar">
+
+          <p
+            className="menu-results-count"
+            aria-live="polite"
+          >
+
+            Showing{" "}
+
+            <strong>
+              {visibleItems.length}
+            </strong>
+
+            {" "}of{" "}
+
+            <strong>
+              {filteredItems.length}
+            </strong>
+
+            {" "}items
+
+          </p>
+
+          {(activeCategory !== "all" ||
+            searchQuery ||
+            sortBy !== "default") && (
+
+            <button
+              type="button"
+              className="menu-reset-btn"
+              onClick={resetFilters}
+            >
+
+              <RotateCcw size={16} />
+
+              Reset Filters
+
+            </button>
+
+          )}
+
+        </div>
+
+        {/* ==================================
+            FOOD CARD GRID
+        ================================== */}
+
+        <div
+          className="menu-grid"
+          ref={gridRef}
+        >
+
+          {visibleItems.map((item) => {
+
+            const category = categories.find(
+              (category) =>
+                category.id === item.category
+            );
+
+            return (
+
+              <article
+                className="menu-card"
+                key={item.id}
+              >
+
+                {/* IMAGE AREA */}
+
+                <div className="menu-card-image">
+
+                  {/* Featured Badge */}
+
+                  {item.featured && (
+
+                    <div className="featured-badge">
+
+                      <Star
+                        size={13}
+                        fill="currentColor"
+                      />
+
+                      Featured
+
+                    </div>
+
+                  )}
+
+                  {/* Product Image */}
+
+                  <FoodImage
+                    item={item}
+                    categoryIcon={category?.icon}
+                  />
+
+                </div>
+
+                {/* CARD CONTENT */}
+
+                <div className="menu-card-content">
+
+                  {/* Category */}
+
+                  <span className="menu-card-category">
+
+                    {category?.name}
+
+                  </span>
+
+                  {/* Name */}
+
+                  <h3 className="menu-card-title">
+
+                    {item.name}
+
+                  </h3>
+
+                  {/* Description */}
+
+                  <p className="menu-card-description">
+
+                    {item.description}
+
+                  </p>
+
+                  {/* Bottom Area */}
+
+                  <div className="menu-card-bottom">
+
+                    {/* Price */}
+
+                    <div className="menu-card-price">
+
+                      <span className="currency">
+                        ₹
+                      </span>
+
+                      {item.price}
+
+                    </div>
+
+                    {/* Call Button */}
+
+                    <a
+                      href="tel:+919256468048"
+                      className="menu-card-action"
+                      aria-label={`Call cafe about ${item.name}`}
+                      title="Call Cafe"
+                    >
+
+                      <Phone
+                        size={19}
+                        strokeWidth={1.8}
+                      />
+
+                    </a>
+
+                  </div>
+
+                </div>
+
+              </article>
+
+            );
+
+          })}
+
+        </div>
+
+        {/* ==================================
+            NO RESULTS FOUND
+        ================================== */}
+
+        {filteredItems.length === 0 && (
+
+          <div className="menu-empty">
+
+            <div className="menu-empty-icon">
+
+              <UtensilsCrossed
+                size={65}
+                strokeWidth={1.2}
+              />
+
+            </div>
+
+            <h3>No Food Items Found</h3>
+
+            <p>
+
+              Try searching for another item
+              or select a different category.
+
+            </p>
+
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={resetFilters}
+            >
+
+              <RotateCcw size={18} />
+
+              Show All Items
+
+            </button>
+
+          </div>
+
+        )}
+
+        {/* ==================================
+            LOAD MORE BUTTON
+        ================================== */}
+
+        {visibleCount < filteredItems.length && (
+
+          <div className="menu-load-more">
+
+            <button
+              type="button"
+              className="btn-secondary load-more-btn"
+              onClick={loadMore}
+            >
+
+              Load More
+
+              <ChevronDown size={20} />
+
+            </button>
+
+            <p>
+
+              {filteredItems.length - visibleCount}
+
+              {" "}more items available
+
+            </p>
+
+          </div>
+
+        )}
+
+        {/* ==================================
+            BOTTOM CONTACT SECTION
+        ================================== */}
+
+        <div className="menu-contact-banner">
+
+          <div className="menu-banner-content">
+
+            <span className="menu-banner-label">
+
+              THE ELEVEN 11 CAFE
+
+            </span>
+
+            <h3>
+
+              Found Your Favourite?
+
+            </h3>
+
+            <p>
+
+              Give us a call or visit our cafe.
+
+            </p>
+
+          </div>
+
+          <div className="menu-banner-actions">
+
+            <a
+              href="tel:+919256468048"
+              className="menu-call-button"
+            >
+
+              <Phone size={19} />
+
+              Call Now
+
+            </a>
+
+            <a
+              href="https://maps.app.goo.gl/zzc7hzg2JUAznaf96"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="menu-direction-button"
+            >
+
+              Visit Cafe
+
+              <ArrowUpRight size={19} />
+
+            </a>
+
+          </div>
+
+        </div>
+
+      </div>
+
+    </section>
+
+  );
+
+}
+
+export default Menu;

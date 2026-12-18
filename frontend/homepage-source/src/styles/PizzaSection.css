@@ -1,0 +1,1169 @@
+/* ==========================================
+   THE ELEVEN 11 CAFE
+   ROTATING PIZZA SECTION
+========================================== */
+
+.pizza-section {
+  position: relative;
+
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: var(--white);
+
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* ==========================================
+   BACKGROUND GRADIENT
+========================================== */
+
+.pizza-section::before {
+  content: "";
+
+  position: absolute;
+  inset: 0;
+
+  background: radial-gradient(
+    ellipse at 25% 50%,
+    #ddf5eb 0%,
+    #f5fbf8 35%,
+    #ffffff 75%
+  );
+
+  pointer-events: none;
+
+  z-index: -3;
+}
+
+/* ==========================================
+   BACKGROUND CIRCLE
+========================================== */
+
+.pizza-bg-circle {
+  position: absolute;
+
+  top: 50%;
+  left: 27%;
+
+  width: min(46vw, 700px);
+  aspect-ratio: 1;
+
+  transform: translate(-50%, -50%);
+
+  border-radius: 50%;
+
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.12),
+    rgba(221, 245, 235, 0.2)
+  );
+
+  pointer-events: none;
+
+  z-index: -2;
+}
+
+/* ==========================================
+   BACKGROUND TYPOGRAPHY
+========================================== */
+
+.pizza-bg-text {
+  position: absolute;
+
+  top: 50%;
+  left: -5%;
+
+  transform: translateY(-50%);
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(150px, 21vw, 390px);
+  font-weight: 800;
+
+  line-height: 1;
+
+  letter-spacing: -12px;
+
+  color: rgba(6, 78, 59, 0.035);
+
+  white-space: nowrap;
+
+  user-select: none;
+  pointer-events: none;
+
+  z-index: -1;
+}
+
+/* ==========================================
+   MAIN CONTAINER
+========================================== */
+
+.pizza-container {
+  position: relative;
+
+  width: 88%;
+  max-width: 1440px;
+
+  min-height: 100vh;
+  min-height: 100svh;
+
+  display: grid;
+
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, 1fr);
+
+  align-items: center;
+
+  gap: 65px;
+
+  margin: 0 auto;
+
+  padding-top: var(--navbar-height);
+  padding-bottom: 75px;
+
+  z-index: 2;
+}
+
+/* ==========================================
+   LEFT PRODUCT VISUAL
+========================================== */
+
+.pizza-visual {
+  position: relative;
+
+  width: min(100%, 72svh, 650px);
+
+  aspect-ratio: 1;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  justify-self: center;
+
+  isolation: isolate;
+
+  overflow: visible;
+}
+
+/* ==========================================
+   DECORATIVE RINGS
+========================================== */
+
+.pizza-ring {
+  position: absolute;
+
+  top: 50%;
+  left: 50%;
+
+  transform: translate(-50%, -50%);
+
+  aspect-ratio: 1;
+
+  border-radius: 50%;
+
+  pointer-events: none;
+
+  z-index: -1;
+}
+
+.pizza-ring-one {
+  width: 72%;
+
+  border: 1px solid rgba(6, 78, 59, 0.12);
+}
+
+.pizza-ring-two {
+  width: 88%;
+
+  border: 1px solid rgba(6, 78, 59, 0.08);
+}
+
+.pizza-ring-three {
+  width: 103%;
+
+  border: 1px dashed rgba(6, 78, 59, 0.16);
+
+  animation: pizzaRingRotate 45s linear infinite;
+}
+
+@keyframes pizzaRingRotate {
+
+  from {
+    transform:
+      translate(-50%, -50%)
+      rotate(0deg);
+  }
+
+  to {
+    transform:
+      translate(-50%, -50%)
+      rotate(360deg);
+  }
+
+}
+
+/* ==========================================
+   MAIN ROTATING PIZZA
+========================================== */
+
+.pizza-wrapper {
+  position: relative;
+
+  width: 76%;
+
+  aspect-ratio: 1;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  transform-origin: center center;
+
+  will-change: transform, opacity;
+
+  pointer-events: none;
+
+  z-index: 5;
+}
+
+.pizza-image {
+  display: block;
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+
+  user-select: none;
+  pointer-events: none;
+
+  backface-visibility: hidden;
+
+  filter:
+    drop-shadow(
+      0 25px 30px rgba(80, 40, 15, 0.18)
+    )
+    drop-shadow(
+      0 10px 12px rgba(80, 40, 15, 0.12)
+    );
+}
+
+/* ==========================================
+   PIZZA SHADOW
+========================================== */
+
+.pizza-shadow {
+  position: absolute;
+
+  width: 65%;
+  height: 65%;
+
+  border-radius: 50%;
+
+  background: radial-gradient(
+    circle,
+    rgba(60, 32, 12, 0.25),
+    rgba(60, 32, 12, 0.1),
+    transparent 75%
+  );
+
+  filter: blur(25px);
+
+  transform-origin: center;
+
+  pointer-events: none;
+
+  z-index: 1;
+}
+
+/* ==========================================
+   INGREDIENT ORBIT
+========================================== */
+
+.pizza-orbit {
+  position: absolute;
+
+  inset: 0;
+
+  width: 100%;
+  height: 100%;
+
+  transform-origin: center center;
+
+  will-change: transform, opacity;
+
+  pointer-events: none;
+
+  z-index: 6;
+}
+
+/* ==========================================
+   FLOATING INGREDIENTS
+========================================== */
+
+.pizza-ingredient {
+  position: absolute;
+
+  aspect-ratio: 1;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  transform-origin: center;
+
+  will-change: transform;
+
+  pointer-events: none;
+
+  user-select: none;
+}
+
+.pizza-ingredient-image {
+  display: block;
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+
+  pointer-events: none;
+  user-select: none;
+
+  backface-visibility: hidden;
+
+  filter: drop-shadow(
+    0 10px 12px rgba(45, 25, 10, 0.18)
+  );
+
+  will-change: transform;
+}
+
+/* Tomato */
+
+.pizza-ingredient:nth-child(1)
+.pizza-ingredient-image,
+
+.pizza-ingredient:nth-child(6)
+.pizza-ingredient-image {
+  filter: drop-shadow(
+    0 8px 12px rgba(180, 45, 20, 0.2)
+  );
+}
+
+/* Capsicum */
+
+.pizza-ingredient:nth-child(2)
+.pizza-ingredient-image {
+  filter: drop-shadow(
+    0 8px 10px rgba(30, 100, 40, 0.2)
+  );
+}
+
+/* Black Olives */
+
+.pizza-ingredient:nth-child(3)
+.pizza-ingredient-image,
+
+.pizza-ingredient:nth-child(8)
+.pizza-ingredient-image {
+  filter: drop-shadow(
+    0 8px 10px rgba(0, 0, 0, 0.25)
+  );
+}
+
+/* Basil Leaves */
+
+.pizza-ingredient:nth-child(4)
+.pizza-ingredient-image,
+
+.pizza-ingredient:nth-child(7)
+.pizza-ingredient-image {
+  filter: drop-shadow(
+    0 12px 12px rgba(25, 95, 35, 0.2)
+  );
+}
+
+/* Sweet Corn */
+
+.pizza-ingredient:nth-child(5)
+.pizza-ingredient-image {
+  filter: drop-shadow(
+    0 8px 10px rgba(180, 120, 10, 0.2)
+  );
+}
+
+/* ==========================================
+   PREMIUM PRICE BADGE
+========================================== */
+
+.pizza-price {
+  position: absolute;
+
+  bottom: 2%;
+  right: 0;
+
+  width: 145px;
+  height: 145px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  gap: 5px;
+
+  background: var(--primary);
+
+  color: var(--white);
+
+  border-radius: 50%;
+
+  transform: rotate(10deg);
+
+  box-shadow:
+    0 20px 50px rgba(6, 78, 59, 0.22);
+
+  pointer-events: none;
+
+  z-index: 10;
+}
+
+.pizza-price::before {
+  content: "";
+
+  position: absolute;
+
+  inset: 8px;
+
+  border: 1px dashed
+    rgba(255, 255, 255, 0.5);
+
+  border-radius: 50%;
+}
+
+.pizza-price span {
+  font-family: var(--body-font);
+
+  font-size: 11px;
+  font-weight: 500;
+
+  color: #ddf5eb;
+
+  letter-spacing: 0.4px;
+}
+
+.pizza-price h3 {
+  font-family: var(--heading-font);
+
+  font-size: 40px;
+  font-weight: 600;
+
+  line-height: 1;
+
+  color: var(--white);
+}
+
+/* ==========================================
+   RIGHT SIDE CONTENT
+========================================== */
+
+.pizza-content {
+  position: relative;
+
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+
+  z-index: 5;
+}
+
+/* ==========================================
+   BRAND LABEL
+========================================== */
+
+.pizza-label {
+  display: flex;
+  align-items: center;
+
+  gap: 15px;
+
+  margin-bottom: 25px;
+
+  font-family: var(--body-font);
+
+  font-size: 12px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+
+  color: var(--secondary);
+}
+
+.pizza-label-line {
+  display: inline-block;
+
+  width: 55px;
+  height: 1px;
+
+  background: var(--secondary);
+}
+
+/* ==========================================
+   PREMIUM HEADING
+========================================== */
+
+.pizza-heading {
+  position: relative;
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(52px, 5.8vw, 98px);
+  font-weight: 600;
+
+  line-height: 1.08;
+
+  letter-spacing: -3px;
+
+  color: var(--primary);
+
+  margin-bottom: 28px;
+}
+
+.pizza-heading span {
+  color: var(--secondary);
+
+  font-style: italic;
+  font-weight: 500;
+}
+
+.pizza-heading em {
+  position: relative;
+
+  color: var(--secondary);
+
+  font-style: italic;
+  font-weight: 500;
+}
+
+.pizza-heading em::after {
+  content: "";
+
+  position: absolute;
+
+  bottom: 3px;
+  left: 0;
+
+  width: 100%;
+  height: 12%;
+
+  background: rgba(16, 185, 129, 0.16);
+
+  border-radius: 50%;
+
+  transform: rotate(-3deg);
+
+  z-index: -1;
+}
+
+/* ==========================================
+   DESCRIPTION
+========================================== */
+
+.pizza-description {
+  max-width: 450px;
+
+  font-family: var(--body-font);
+
+  font-size: clamp(15px, 1.2vw, 18px);
+  font-weight: 400;
+
+  line-height: 1.8;
+
+  color: var(--text-secondary);
+
+  margin-bottom: 32px;
+}
+
+/* ==========================================
+   PIZZA FEATURES
+========================================== */
+
+.pizza-features {
+  display: flex;
+  align-items: center;
+
+  gap: 35px;
+
+  margin-bottom: 38px;
+}
+
+.pizza-feature {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  gap: 10px;
+
+  text-align: center;
+}
+
+.pizza-feature-icon {
+  width: 55px;
+  height: 55px;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: var(--light-green);
+
+  color: var(--secondary);
+
+  border: 1px solid rgba(6, 78, 59, 0.1);
+
+  border-radius: 50%;
+
+  transition: var(--transition);
+}
+
+.pizza-feature:hover .pizza-feature-icon {
+  background: var(--primary);
+
+  color: var(--white);
+
+  transform: translateY(-6px) rotate(-10deg);
+
+  box-shadow: var(--shadow-medium);
+}
+
+.pizza-feature span {
+  font-family: var(--body-font);
+
+  font-size: 13px;
+  font-weight: 500;
+
+  color: var(--text-secondary);
+
+  white-space: nowrap;
+}
+
+/* ==========================================
+   ACTION BUTTONS
+========================================== */
+
+.pizza-buttons {
+  display: flex;
+  align-items: center;
+
+  flex-wrap: wrap;
+
+  gap: 16px;
+}
+
+.pizza-buttons .btn-primary,
+.pizza-buttons .btn-secondary {
+  min-height: 55px;
+}
+
+/* ==========================================
+   DECORATIVE LEAVES
+========================================== */
+
+.pizza-decoration {
+  position: absolute;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  color: var(--secondary);
+
+  pointer-events: none;
+  user-select: none;
+
+  z-index: 1;
+}
+
+.pizza-leaf-one {
+  top: 13%;
+  right: 8%;
+
+  opacity: 0.18;
+
+  transform: rotate(35deg);
+}
+
+.pizza-leaf-two {
+  bottom: 12%;
+  left: 48%;
+
+  opacity: 0.2;
+
+  transform: rotate(-45deg);
+}
+
+/* ==========================================
+   SCROLL INDICATOR
+========================================== */
+
+.pizza-scroll {
+  position: absolute;
+
+  bottom: 25px;
+  left: 50%;
+
+  transform: translateX(-50%);
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  gap: 10px;
+
+  color: var(--secondary);
+
+  pointer-events: none;
+
+  z-index: 12;
+}
+
+.pizza-scroll span {
+  font-size: 10px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+
+  white-space: nowrap;
+}
+
+.pizza-scroll svg {
+  animation: pizzaScrollArrow
+    1.8s ease-in-out infinite;
+}
+
+@keyframes pizzaScrollArrow {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(8px);
+  }
+
+}
+
+/* ==========================================
+   LAPTOP RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 1400px) {
+
+  .pizza-container {
+    gap: 50px;
+  }
+
+  .pizza-heading {
+    font-size: clamp(50px, 5.5vw, 85px);
+  }
+
+  .pizza-price {
+    width: 125px;
+    height: 125px;
+  }
+
+  .pizza-price h3 {
+    font-size: 35px;
+  }
+
+  .pizza-description {
+    max-width: 400px;
+  }
+
+}
+
+/* ==========================================
+   SMALL LAPTOP
+========================================== */
+
+@media screen and (max-width: 1200px) {
+
+  .pizza-container {
+    width: 90%;
+    gap: 35px;
+  }
+
+  .pizza-heading {
+    font-size: clamp(46px, 5.5vw, 72px);
+  }
+
+  .pizza-label {
+    font-size: 11px;
+    letter-spacing: 3px;
+  }
+
+  .pizza-description {
+    font-size: 16px;
+  }
+
+  .pizza-features {
+    gap: 25px;
+  }
+
+  .pizza-buttons {
+    gap: 12px;
+  }
+
+  .pizza-buttons .btn-primary,
+  .pizza-buttons .btn-secondary {
+    padding: 15px 23px;
+  }
+
+}
+
+/* ==========================================
+   TABLET RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 992px) {
+
+  .pizza-container {
+    gap: 25px;
+  }
+
+  .pizza-heading {
+    font-size: clamp(40px, 5.5vw, 60px);
+
+    letter-spacing: -2px;
+  }
+
+  .pizza-description {
+    font-size: 15px;
+  }
+
+  .pizza-price {
+    width: 100px;
+    height: 100px;
+  }
+
+  .pizza-price h3 {
+    font-size: 29px;
+  }
+
+  .pizza-price span {
+    font-size: 9px;
+  }
+
+  .pizza-features {
+    gap: 18px;
+  }
+
+  .pizza-feature-icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  .pizza-feature span {
+    font-size: 12px;
+  }
+
+  .pizza-buttons .btn-primary,
+  .pizza-buttons .btn-secondary {
+    padding: 13px 18px;
+    font-size: 13px;
+  }
+
+}
+
+/* ==========================================
+   MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 767px) {
+
+  .pizza-section::before {
+    background: radial-gradient(
+      ellipse at 50% 28%,
+      #ddf5eb,
+      #f5fbf8 38%,
+      #ffffff 75%
+    );
+  }
+
+  .pizza-container {
+    width: 92%;
+
+    grid-template-columns: 1fr;
+
+    gap: 20px;
+
+    padding-top: 85px;
+    padding-bottom: 70px;
+  }
+
+  .pizza-visual {
+    width: min(85vw, 40svh, 380px);
+
+    aspect-ratio: 1;
+  }
+
+  .pizza-wrapper {
+    width: 78%;
+  }
+
+  .pizza-bg-circle {
+    top: 28%;
+    left: 50%;
+
+    width: 82vw;
+  }
+
+  .pizza-bg-text {
+    top: 25%;
+    left: -5%;
+
+    font-size: 30vw;
+    letter-spacing: -6px;
+  }
+
+  .pizza-content {
+    align-items: center;
+    text-align: center;
+  }
+
+  .pizza-heading {
+    font-size: clamp(40px, 9vw, 60px);
+
+    line-height: 1.08;
+
+    letter-spacing: -2px;
+
+    margin-bottom: 18px;
+  }
+
+  .pizza-heading br {
+    display: none;
+  }
+
+  .pizza-heading span,
+  .pizza-heading em {
+    margin-inline: 5px;
+  }
+
+  .pizza-label {
+    margin-bottom: 15px;
+
+    font-size: 10px;
+    letter-spacing: 3px;
+  }
+
+  .pizza-label-line {
+    width: 30px;
+  }
+
+  .pizza-description {
+    max-width: 380px;
+
+    font-size: 14px;
+    line-height: 1.6;
+
+    margin-bottom: 22px;
+  }
+
+  .pizza-features {
+    justify-content: center;
+
+    gap: 25px;
+
+    margin-bottom: 25px;
+  }
+
+  .pizza-buttons {
+    justify-content: center;
+  }
+
+  .pizza-buttons .btn-primary,
+  .pizza-buttons .btn-secondary {
+    min-height: 46px;
+    padding: 13px 20px;
+  }
+
+  .pizza-price {
+    width: 88px;
+    height: 88px;
+
+    right: -2%;
+    bottom: 0;
+  }
+
+  .pizza-price h3 {
+    font-size: 25px;
+  }
+
+  .pizza-price span {
+    font-size: 8px;
+  }
+
+  .pizza-price::before {
+    inset: 5px;
+  }
+
+  .pizza-decoration svg {
+    width: 38px;
+    height: 38px;
+  }
+
+  .pizza-leaf-one {
+    top: 15%;
+    right: 8%;
+  }
+
+  .pizza-leaf-two {
+    bottom: 53%;
+    left: 8%;
+  }
+
+  .pizza-scroll {
+    bottom: 18px;
+  }
+
+  .pizza-scroll span {
+    font-size: 9px;
+    letter-spacing: 3px;
+  }
+
+}
+
+/* ==========================================
+   SMALL MOBILE
+========================================== */
+
+@media screen and (max-width: 480px) {
+
+  .pizza-container {
+    padding-top: 75px;
+    padding-bottom: 60px;
+
+    gap: 15px;
+  }
+
+  .pizza-visual {
+    width: min(84vw, 37svh, 320px);
+  }
+
+  .pizza-heading {
+    font-size: clamp(35px, 9vw, 48px);
+
+    letter-spacing: -1.5px;
+  }
+
+  .pizza-description {
+    max-width: 330px;
+
+    font-size: 14px;
+  }
+
+  .pizza-features {
+    gap: 20px;
+    margin-bottom: 20px;
+  }
+
+  .pizza-feature-icon {
+    width: 42px;
+    height: 42px;
+  }
+
+  .pizza-feature-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .pizza-feature span {
+    font-size: 11px;
+  }
+
+  .pizza-price {
+    width: 78px;
+    height: 78px;
+  }
+
+  .pizza-price h3 {
+    font-size: 23px;
+  }
+
+  .pizza-buttons {
+    gap: 10px;
+  }
+
+  .pizza-buttons .btn-primary,
+  .pizza-buttons .btn-secondary {
+    padding: 12px 16px;
+    font-size: 12px;
+    gap: 7px;
+  }
+
+}
+
+/* ==========================================
+   SHORT LAPTOP SCREEN
+========================================== */
+
+@media screen and (min-width: 768px)
+and (max-height: 800px) {
+
+  .pizza-heading {
+    font-size: clamp(42px, 5vw, 70px);
+
+    margin-bottom: 20px;
+  }
+
+  .pizza-description {
+    margin-bottom: 22px;
+    font-size: 15px;
+  }
+
+  .pizza-features {
+    margin-bottom: 25px;
+  }
+
+  .pizza-label {
+    margin-bottom: 18px;
+  }
+
+  .pizza-scroll {
+    bottom: 15px;
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  .pizza-ring-three,
+  .pizza-scroll svg {
+    animation: none;
+  }
+
+  .pizza-feature-icon {
+    transition: none;
+  }
+
+  .pizza-scroll {
+    display: none;
+  }
+
+}

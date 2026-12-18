@@ -1,0 +1,611 @@
+/* ==========================================
+   THE ELEVEN 11 CAFE
+   SEABORN GREEN & WHITE THEME
+========================================== */
+
+:root {
+
+  /* Brand Colors */
+
+  --primary: #064e3b;
+  --secondary: #087f6b;
+  --accent: #10b981;
+  --mint: #ddf5eb;
+  --light-green: #f5fbf8;
+  --dark-green: #032d23;
+
+  /* Background Colors */
+
+  --background: #ffffff;
+  --background-light: #f5fbf8;
+  --background-dark: #064e3b;
+
+  /* Text Colors */
+
+  --text-primary: #102e28;
+  --text-secondary: #526b64;
+  --text-light: #ffffff;
+  --text-muted: #758b84;
+
+  /* Basic Colors */
+
+  --white: #ffffff;
+  --black: #000000;
+
+  /* Gradients */
+
+  --green-gradient: linear-gradient(
+    135deg,
+    #064e3b,
+    #087f6b
+  );
+
+  --light-gradient: linear-gradient(
+    135deg,
+    #ffffff,
+    #eaf8f2
+  );
+
+  /* Typography */
+
+  --heading-font: "Playfair Display", serif;
+  --body-font: "DM Sans", sans-serif;
+
+  /* Shadows */
+
+  --shadow-small:
+    0 5px 20px rgba(6, 78, 59, 0.06);
+
+  --shadow-medium:
+    0 15px 40px rgba(6, 78, 59, 0.12);
+
+  --shadow-large:
+    0 30px 80px rgba(6, 78, 59, 0.18);
+
+  /* Borders */
+
+  --border: 1px solid rgba(6, 78, 59, 0.12);
+
+  /* Border Radius */
+
+  --radius-small: 12px;
+  --radius-medium: 24px;
+  --radius-large: 40px;
+  --radius-full: 100px;
+
+  /* Layout */
+
+  --container-width: 1440px;
+  --section-padding: 120px;
+  --navbar-height: 90px;
+
+  /* Transitions */
+
+  --transition: all 0.4s cubic-bezier(
+    0.25, 1, 0.5, 1
+  );
+
+}
+
+/* ==========================================
+   GLOBAL RESET
+========================================== */
+
+*,
+*::before,
+*::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html {
+  width: 100%;
+  font-size: 16px;
+  scroll-padding-top: var(--navbar-height);
+}
+
+body {
+  width: 100%;
+  min-height: 100vh;
+
+  background: var(--background);
+  color: var(--text-primary);
+
+  font-family: var(--body-font);
+
+  overflow-x: clip;
+
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
+
+/* ==========================================
+   TYPOGRAPHY
+========================================== */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--heading-font);
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--primary);
+}
+
+h1 {
+  font-size: clamp(54px, 8vw, 130px);
+}
+
+h2 {
+  font-size: clamp(40px, 6vw, 90px);
+}
+
+h3 {
+  font-size: clamp(24px, 3vw, 42px);
+}
+
+p {
+  font-family: var(--body-font);
+  font-size: 16px;
+  line-height: 1.8;
+  color: var(--text-secondary);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-family: var(--body-font);
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 5px;
+}
+
+img,
+video {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+canvas {
+  display: block;
+}
+
+/* ==========================================
+   CUSTOM SCROLLBAR
+========================================== */
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--white);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--secondary);
+  border-radius: 20px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
+}
+
+/* ==========================================
+   TEXT SELECTION
+========================================== */
+
+::selection {
+  background: var(--primary);
+  color: var(--white);
+}
+
+/* ==========================================
+   COMMON LAYOUT
+========================================== */
+
+.container {
+  width: 90%;
+  max-width: var(--container-width);
+  margin-inline: auto;
+}
+
+.section {
+  position: relative;
+  width: 100%;
+  padding: var(--section-padding) 0;
+}
+
+.full-screen {
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+.flex-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.text-center {
+  text-align: center;
+}
+
+/* ==========================================
+   PREMIUM PRIMARY BUTTON
+========================================== */
+
+.btn-primary {
+  position: relative;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+
+  padding: 17px 34px;
+
+  background: var(--primary);
+  color: var(--white);
+
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-full);
+
+  font-size: 15px;
+  font-weight: 600;
+
+  cursor: pointer;
+  overflow: hidden;
+
+  transition: var(--transition);
+}
+
+.btn-primary:hover {
+  background: var(--secondary);
+  border-color: var(--secondary);
+
+  transform: translateY(-4px);
+
+  box-shadow: 0 15px 35px
+    rgba(6, 78, 59, 0.22);
+}
+
+.btn-primary:active {
+  transform: scale(0.97);
+}
+
+.btn-primary svg {
+  transition: transform 0.35s ease;
+}
+
+.btn-primary:hover svg {
+  transform: translateX(4px);
+}
+
+/* ==========================================
+   PREMIUM SECONDARY BUTTON
+========================================== */
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+
+  padding: 17px 34px;
+
+  background: transparent;
+  color: var(--primary);
+
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-full);
+
+  font-size: 15px;
+  font-weight: 600;
+
+  cursor: pointer;
+
+  transition: var(--transition);
+}
+
+.btn-secondary:hover {
+  background: var(--primary);
+  color: var(--white);
+
+  transform: translateY(-4px);
+
+  box-shadow: var(--shadow-medium);
+}
+
+.btn-secondary:active {
+  transform: scale(0.97);
+}
+
+/* ==========================================
+   SECTION HEADING STYLES
+========================================== */
+
+.section-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+
+  font-family: var(--body-font);
+  font-size: 12px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+  text-transform: uppercase;
+
+  color: var(--secondary);
+}
+
+.section-title {
+  font-family: var(--heading-font);
+
+  font-size: clamp(42px, 6vw, 96px);
+  font-weight: 600;
+
+  line-height: 1.15;
+  letter-spacing: -2px;
+
+  color: var(--primary);
+
+  margin-bottom: 25px;
+}
+
+.section-description {
+  max-width: 550px;
+
+  font-size: 18px;
+  font-weight: 400;
+
+  line-height: 1.8;
+  color: var(--text-secondary);
+}
+
+.highlight {
+  color: var(--secondary);
+  font-style: italic;
+}
+
+/* ==========================================
+   GLASS EFFECT
+========================================== */
+
+.glass {
+  background: rgba(255, 255, 255, 0.8);
+
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+
+  border: 1px solid rgba(6, 78, 59, 0.08);
+
+  box-shadow: var(--shadow-small);
+}
+
+/* ==========================================
+   PREMIUM CARD
+========================================== */
+
+.premium-card {
+  background: var(--white);
+
+  border: var(--border);
+  border-radius: var(--radius-medium);
+
+  box-shadow: var(--shadow-small);
+
+  transition: var(--transition);
+}
+
+.premium-card:hover {
+  transform: translateY(-8px);
+
+  box-shadow: var(--shadow-medium);
+}
+
+/* ==========================================
+   FLOATING ANIMATION
+========================================== */
+
+@keyframes floating {
+
+  0% {
+    transform: translateY(0px);
+  }
+
+  50% {
+    transform: translateY(-18px);
+  }
+
+  100% {
+    transform: translateY(0px);
+  }
+
+}
+
+.floating {
+  animation: floating 5s ease-in-out infinite;
+}
+
+/* ==========================================
+   FADE UP ANIMATION
+========================================== */
+
+@keyframes fadeUp {
+
+  from {
+    opacity: 0;
+    transform: translateY(40px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+}
+
+.fade-up {
+  animation: fadeUp 1s ease forwards;
+}
+
+/* ==========================================
+   LENIS SMOOTH SCROLL
+========================================== */
+
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+/* ==========================================
+   TABLET RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 1024px) {
+
+  :root {
+    --section-padding: 90px;
+    --navbar-height: 80px;
+  }
+
+  .container {
+    width: 92%;
+  }
+
+  .section-description {
+    font-size: 17px;
+  }
+
+}
+
+/* ==========================================
+   MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 768px) {
+
+  :root {
+    --section-padding: 70px;
+    --navbar-height: 70px;
+  }
+
+  .container {
+    width: 90%;
+  }
+
+  .section-title {
+    font-size: clamp(38px, 9vw, 60px);
+    letter-spacing: -1px;
+  }
+
+  .section-description {
+    font-size: 16px;
+  }
+
+  .section-tag {
+    font-size: 11px;
+    letter-spacing: 3px;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    padding: 15px 26px;
+    font-size: 14px;
+  }
+
+}
+
+/* ==========================================
+   SMALL MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 480px) {
+
+  :root {
+    --section-padding: 55px;
+    --navbar-height: 65px;
+  }
+
+  .section-title {
+    font-size: 36px;
+  }
+
+  .section-description {
+    font-size: 15px;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    padding: 14px 22px;
+    font-size: 13px;
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  .floating,
+  .fade-up {
+    animation: none;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .premium-card {
+    transition: none;
+  }
+
+}

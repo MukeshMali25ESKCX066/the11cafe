@@ -1,0 +1,1019 @@
+/* ==========================================
+   THE ELEVEN 11 CAFE
+   COLD COFFEE SECTION
+========================================== */
+
+.coffee-section {
+  position: relative;
+
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: #ffffff;
+
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* ==========================================
+   BACKGROUND GRADIENT
+========================================== */
+
+.coffee-section::before {
+  content: "";
+
+  position: absolute;
+  inset: 0;
+
+  background: radial-gradient(
+    ellipse at 25% 50%,
+    #e1f5ed 0%,
+    #f5fbf8 35%,
+    #ffffff 75%
+  );
+
+  z-index: -3;
+
+  pointer-events: none;
+}
+
+/* ==========================================
+   BACKGROUND CIRCLE
+========================================== */
+
+.coffee-bg-circle {
+  position: absolute;
+
+  top: 50%;
+  left: 27%;
+
+  width: min(45vw, 680px);
+  aspect-ratio: 1;
+
+  transform: translate(-50%, -50%);
+
+  border-radius: 50%;
+
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.12),
+    rgba(221, 245, 235, 0.2)
+  );
+
+  pointer-events: none;
+
+  z-index: -2;
+}
+
+/* ==========================================
+   BACKGROUND TYPOGRAPHY
+========================================== */
+
+.coffee-bg-text {
+  position: absolute;
+
+  top: 50%;
+  left: -5%;
+
+  transform: translateY(-50%);
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(150px, 19vw, 350px);
+  font-weight: 800;
+
+  line-height: 1;
+  letter-spacing: -12px;
+
+  color: rgba(6, 78, 59, 0.035);
+
+  white-space: nowrap;
+
+  pointer-events: none;
+  user-select: none;
+
+  z-index: -1;
+}
+
+/* ==========================================
+   MAIN CONTAINER
+========================================== */
+
+.coffee-container {
+  position: relative;
+
+  width: 88%;
+  max-width: 1440px;
+
+  min-height: 100vh;
+  min-height: 100svh;
+
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+
+  align-items: center;
+
+  gap: 60px;
+
+  margin: 0 auto;
+
+  padding: 110px 0;
+
+  z-index: 2;
+}
+
+/* ==========================================
+   LEFT PRODUCT VISUAL
+========================================== */
+
+.coffee-visual {
+  position: relative;
+
+  width: 100%;
+  height: min(75vh, 720px);
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  isolation: isolate;
+}
+
+/* ==========================================
+   DECORATIVE RINGS
+========================================== */
+
+.coffee-ring {
+  position: absolute;
+
+  top: 50%;
+  left: 50%;
+
+  transform: translate(-50%, -50%);
+
+  aspect-ratio: 1;
+
+  border-radius: 50%;
+
+  pointer-events: none;
+
+  z-index: -1;
+}
+
+.ring-one {
+  width: 75%;
+
+  border: 1px solid rgba(6, 78, 59, 0.12);
+}
+
+.ring-two {
+  width: 90%;
+
+  border: 1px solid rgba(6, 78, 59, 0.08);
+}
+
+.ring-three {
+  width: 105%;
+
+  border: 1px dashed rgba(6, 78, 59, 0.1);
+
+  animation: coffeeRingRotate 50s linear infinite;
+}
+
+@keyframes coffeeRingRotate {
+
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+
+}
+
+/* ==========================================
+   MAIN COFFEE PRODUCT
+========================================== */
+
+.coffee-product {
+  position: relative;
+
+  width: min(42vw, 580px);
+  aspect-ratio: 1;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  transform-origin: center center;
+
+  will-change: transform, opacity;
+
+  z-index: 4;
+}
+
+.coffee-image {
+  position: relative;
+
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+
+  display: block;
+
+  user-select: none;
+  pointer-events: none;
+
+  filter:
+    drop-shadow(0 30px 30px rgba(72, 40, 20, 0.15))
+    drop-shadow(0 10px 12px rgba(72, 40, 20, 0.08));
+
+  z-index: 3;
+}
+
+/* ==========================================
+   REALISTIC PRODUCT SHADOW
+========================================== */
+
+.coffee-shadow {
+  position: absolute;
+
+  bottom: 3%;
+  left: 50%;
+
+  width: 52%;
+  height: 8%;
+
+  transform: translateX(-50%);
+
+  background: radial-gradient(
+    ellipse,
+    rgba(48, 29, 18, 0.25),
+    rgba(48, 29, 18, 0.1),
+    transparent 75%
+  );
+
+  border-radius: 50%;
+
+  filter: blur(12px);
+
+  pointer-events: none;
+
+  z-index: 1;
+}
+
+/* ==========================================
+   FLOATING COFFEE BEANS
+========================================== */
+
+.coffee-bean {
+  position: absolute;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  pointer-events: none;
+  user-select: none;
+
+  transform-origin: center;
+
+  z-index: 2;
+}
+
+.coffee-bean-icon {
+  color: #633e29;
+
+  fill: #996343;
+
+  filter: drop-shadow(
+    0 8px 8px rgba(77, 43, 22, 0.15)
+  );
+
+  will-change: transform;
+}
+
+/* Bean Position 1 */
+
+.bean-1 {
+  top: 12%;
+  left: 12%;
+
+  transform: rotate(-35deg);
+
+  opacity: 0.85;
+}
+
+/* Bean Position 2 */
+
+.bean-2 {
+  top: 20%;
+  right: 5%;
+
+  transform: rotate(35deg);
+
+  opacity: 0.9;
+}
+
+/* Bean Position 3 */
+
+.bean-3 {
+  top: 48%;
+  left: 2%;
+
+  transform: rotate(-65deg);
+
+  opacity: 0.7;
+}
+
+/* Bean Position 4 */
+
+.bean-4 {
+  bottom: 15%;
+  left: 13%;
+
+  transform: rotate(45deg);
+
+  opacity: 0.85;
+}
+
+/* Bean Position 5 */
+
+.bean-5 {
+  bottom: 8%;
+  right: 20%;
+
+  transform: rotate(-25deg);
+
+  opacity: 0.7;
+}
+
+/* Bean Position 6 */
+
+.bean-6 {
+  top: 43%;
+  right: 0;
+
+  transform: rotate(65deg);
+
+  opacity: 0.55;
+
+  filter: blur(1px);
+}
+
+/* ==========================================
+   COFFEE PRICE BADGE
+========================================== */
+
+.coffee-price {
+  position: absolute;
+
+  bottom: 15%;
+  right: 3%;
+
+  width: 140px;
+  height: 140px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  gap: 5px;
+
+  background: var(--primary);
+
+  color: var(--white);
+
+  border-radius: 50%;
+
+  transform: rotate(10deg);
+
+  box-shadow:
+    0 20px 50px rgba(6, 78, 59, 0.22);
+
+  pointer-events: none;
+
+  z-index: 8;
+}
+
+.coffee-price::before {
+  content: "";
+
+  position: absolute;
+
+  inset: 8px;
+
+  border: 1px dashed rgba(255, 255, 255, 0.45);
+
+  border-radius: 50%;
+}
+
+.coffee-price span {
+  font-family: var(--body-font);
+
+  font-size: 11px;
+  font-weight: 500;
+
+  color: #ddf5eb;
+
+  letter-spacing: 0.3px;
+}
+
+.coffee-price h3 {
+  font-family: var(--heading-font);
+
+  font-size: 42px;
+  font-weight: 600;
+
+  line-height: 1;
+
+  color: var(--white);
+}
+
+/* ==========================================
+   RIGHT CONTENT
+========================================== */
+
+.coffee-content {
+  position: relative;
+
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+
+  z-index: 5;
+}
+
+/* ==========================================
+   SECTION LABEL
+========================================== */
+
+.coffee-label {
+  display: flex;
+  align-items: center;
+
+  gap: 15px;
+
+  margin-bottom: 25px;
+
+  font-family: var(--body-font);
+
+  font-size: 12px;
+  font-weight: 600;
+
+  letter-spacing: 4px;
+
+  color: var(--secondary);
+}
+
+.coffee-label-line {
+  display: inline-block;
+
+  width: 55px;
+  height: 1px;
+
+  background: var(--secondary);
+}
+
+/* ==========================================
+   COFFEE HEADING
+========================================== */
+
+.coffee-heading {
+  position: relative;
+
+  font-family: var(--heading-font);
+
+  font-size: clamp(52px, 5.8vw, 98px);
+  font-weight: 600;
+
+  line-height: 1.08;
+
+  letter-spacing: -3px;
+
+  color: var(--primary);
+
+  margin-bottom: 28px;
+}
+
+.coffee-heading span {
+  font-style: italic;
+  font-weight: 500;
+
+  color: var(--secondary);
+}
+
+.coffee-heading em {
+  position: relative;
+
+  font-weight: 500;
+  font-style: italic;
+
+  color: var(--secondary);
+}
+
+.coffee-heading em::after {
+  content: "";
+
+  position: absolute;
+
+  bottom: 4px;
+  left: 0;
+
+  width: 100%;
+  height: 12%;
+
+  background: rgba(16, 185, 129, 0.16);
+
+  transform: rotate(-3deg);
+
+  border-radius: 50%;
+
+  z-index: -1;
+}
+
+/* ==========================================
+   DESCRIPTION
+========================================== */
+
+.coffee-description {
+  max-width: 460px;
+
+  font-family: var(--body-font);
+
+  font-size: clamp(15px, 1.2vw, 18px);
+  font-weight: 400;
+
+  line-height: 1.8;
+
+  color: var(--text-secondary);
+
+  margin-bottom: 35px;
+}
+
+/* ==========================================
+   INGREDIENTS
+========================================== */
+
+.coffee-ingredients {
+  display: flex;
+  align-items: center;
+
+  gap: 35px;
+
+  margin-bottom: 40px;
+}
+
+.coffee-ingredient {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  gap: 10px;
+
+  text-align: center;
+}
+
+.ingredient-icon {
+  width: 58px;
+  height: 58px;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: var(--light-green);
+
+  color: var(--secondary);
+
+  border: 1px solid rgba(6, 78, 59, 0.1);
+
+  border-radius: 50%;
+
+  transition: var(--transition);
+}
+
+.coffee-ingredient:hover .ingredient-icon {
+  background: var(--primary);
+
+  color: var(--white);
+
+  transform: translateY(-6px) rotate(-8deg);
+
+  box-shadow: var(--shadow-medium);
+}
+
+.coffee-ingredient span {
+  font-family: var(--body-font);
+
+  font-size: 13px;
+  font-weight: 500;
+
+  color: var(--text-secondary);
+
+  white-space: nowrap;
+}
+
+/* ==========================================
+   COFFEE BUTTONS
+========================================== */
+
+.coffee-buttons {
+  display: flex;
+  align-items: center;
+
+  flex-wrap: wrap;
+
+  gap: 16px;
+}
+
+.coffee-buttons .btn-primary,
+.coffee-buttons .btn-secondary {
+  min-height: 55px;
+}
+
+/* ==========================================
+   LAPTOP RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 1400px) {
+
+  .coffee-container {
+    gap: 45px;
+  }
+
+  .coffee-heading {
+    font-size: clamp(50px, 5.6vw, 85px);
+  }
+
+  .coffee-price {
+    width: 125px;
+    height: 125px;
+  }
+
+  .coffee-price h3 {
+    font-size: 37px;
+  }
+
+  .coffee-description {
+    max-width: 400px;
+  }
+
+}
+
+/* ==========================================
+   SMALL LAPTOP RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 1200px) {
+
+  .coffee-container {
+    width: 90%;
+    gap: 35px;
+  }
+
+  .coffee-product {
+    width: 43vw;
+  }
+
+  .coffee-heading {
+    font-size: clamp(48px, 5.8vw, 75px);
+  }
+
+  .coffee-label {
+    font-size: 11px;
+    letter-spacing: 3px;
+  }
+
+  .coffee-description {
+    font-size: 16px;
+  }
+
+  .coffee-ingredients {
+    gap: 25px;
+  }
+
+  .coffee-buttons {
+    gap: 12px;
+  }
+
+  .coffee-buttons .btn-primary,
+  .coffee-buttons .btn-secondary {
+    padding: 15px 23px;
+  }
+
+}
+
+/* ==========================================
+   TABLET RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 992px) {
+
+  .coffee-container {
+    gap: 25px;
+  }
+
+  .coffee-visual {
+    height: 60vh;
+  }
+
+  .coffee-heading {
+    font-size: clamp(45px, 5.7vw, 65px);
+
+    letter-spacing: -2px;
+  }
+
+  .coffee-description {
+    font-size: 15px;
+  }
+
+  .coffee-price {
+    width: 105px;
+    height: 105px;
+
+    right: 0;
+  }
+
+  .coffee-price h3 {
+    font-size: 32px;
+  }
+
+  .coffee-price span {
+    font-size: 9px;
+  }
+
+  .coffee-ingredients {
+    gap: 18px;
+  }
+
+  .ingredient-icon {
+    width: 50px;
+    height: 50px;
+  }
+
+  .coffee-ingredient span {
+    font-size: 12px;
+  }
+
+  .coffee-bean-icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  .coffee-buttons .btn-primary,
+  .coffee-buttons .btn-secondary {
+    padding: 13px 18px;
+
+    font-size: 13px;
+  }
+
+}
+
+/* ==========================================
+   MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 767px) {
+
+  .coffee-section::before {
+    background: radial-gradient(
+      ellipse at 50% 28%,
+      #ddf5eb,
+      #f5fbf8 35%,
+      #ffffff 75%
+    );
+  }
+
+  .coffee-container {
+    width: 92%;
+
+    grid-template-columns: 1fr;
+
+    gap: 20px;
+
+    padding: 90px 0;
+  }
+
+  .coffee-visual {
+    height: min(48svh, 420px);
+  }
+
+  .coffee-product {
+    width: min(75vw, 380px);
+  }
+
+  .coffee-bg-circle {
+    top: 28%;
+    left: 50%;
+
+    width: 85vw;
+  }
+
+  .coffee-bg-text {
+    top: 25%;
+    left: -5%;
+
+    font-size: 27vw;
+
+    letter-spacing: -7px;
+  }
+
+  .coffee-content {
+    align-items: center;
+    text-align: center;
+  }
+
+  .coffee-heading {
+    font-size: clamp(45px, 10vw, 70px);
+
+    line-height: 1.1;
+
+    margin-bottom: 20px;
+  }
+
+  .coffee-label {
+    font-size: 10px;
+    letter-spacing: 3px;
+
+    margin-bottom: 18px;
+  }
+
+  .coffee-label-line {
+    width: 35px;
+  }
+
+  .coffee-description {
+    max-width: 390px;
+
+    font-size: 15px;
+
+    line-height: 1.7;
+
+    margin-bottom: 28px;
+  }
+
+  .coffee-ingredients {
+    justify-content: center;
+
+    gap: 30px;
+
+    margin-bottom: 30px;
+  }
+
+  .coffee-buttons {
+    justify-content: center;
+  }
+
+  .coffee-price {
+    right: 8%;
+    bottom: 8%;
+
+    width: 100px;
+    height: 100px;
+  }
+
+  .coffee-price h3 {
+    font-size: 30px;
+  }
+
+  .coffee-price span {
+    font-size: 8px;
+  }
+
+  .coffee-ring {
+    max-width: 390px;
+  }
+
+  .coffee-bean-icon {
+    width: 35px;
+    height: 35px;
+  }
+
+  .bean-1 {
+    left: 15%;
+  }
+
+  .bean-2 {
+    right: 12%;
+  }
+
+  .bean-3 {
+    left: 7%;
+  }
+
+  .bean-6 {
+    right: 7%;
+  }
+
+}
+
+/* ==========================================
+   SMALL MOBILE RESPONSIVE
+========================================== */
+
+@media screen and (max-width: 480px) {
+
+  .coffee-container {
+    padding: 75px 0;
+  }
+
+  .coffee-visual {
+    height: min(42svh, 340px);
+  }
+
+  .coffee-product {
+    width: min(78vw, 320px);
+  }
+
+  .coffee-heading {
+    font-size: clamp(40px, 10vw, 55px);
+
+    letter-spacing: -1.5px;
+  }
+
+  .coffee-description {
+    max-width: 330px;
+
+    font-size: 14px;
+  }
+
+  .coffee-ingredients {
+    gap: 22px;
+  }
+
+  .ingredient-icon {
+    width: 46px;
+    height: 46px;
+  }
+
+  .ingredient-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .coffee-ingredient span {
+    font-size: 11px;
+  }
+
+  .coffee-price {
+    width: 88px;
+    height: 88px;
+
+    right: 5%;
+  }
+
+  .coffee-price h3 {
+    font-size: 27px;
+  }
+
+  .coffee-price::before {
+    inset: 5px;
+  }
+
+  .coffee-buttons {
+    gap: 10px;
+  }
+
+  .coffee-buttons .btn-primary,
+  .coffee-buttons .btn-secondary {
+    padding: 13px 18px;
+
+    min-height: 46px;
+
+    font-size: 12px;
+
+    gap: 8px;
+  }
+
+  .coffee-bean-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+}
+
+/* ==========================================
+   REDUCED MOTION
+========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+  .ring-three {
+    animation: none;
+  }
+
+  .ingredient-icon {
+    transition: none;
+  }
+
+}
