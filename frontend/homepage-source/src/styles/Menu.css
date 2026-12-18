@@ -603,17 +603,13 @@
 
   width: 100%;
 
-  aspect-ratio: 1 / 0.85;
+  aspect-ratio: 1 / 1;
 
   display: flex;
   align-items: center;
   justify-content: center;
 
-  background: radial-gradient(
-    circle,
-    #ddf5eb 0%,
-    #f5fbf8 75%
-  );
+  background: #f4faf7;
 
   overflow: hidden;
 
@@ -669,10 +665,11 @@
 ========================================== */
 
 .menu-food-image {
-  width: 82%;
-  height: 82%;
+  width: 100%;
+  height: 100%;
 
   object-fit: contain;
+  object-position: center;
 
   pointer-events: none;
 
@@ -687,7 +684,7 @@
 }
 
 .menu-card:hover .menu-food-image {
-  transform: scale(1.12) rotate(-5deg);
+  transform: none;
 }
 
 /* ==========================================
@@ -1570,7 +1567,7 @@
   }
 
   .menu-card-image {
-    aspect-ratio: 1.3;
+    aspect-ratio: 1 / 1;
   }
 
   .menu-card-content {
