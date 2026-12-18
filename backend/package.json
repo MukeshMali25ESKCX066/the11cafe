@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon src/server.js",
+    "prestart": "node src/migrate.js",
     "start": "node src/server.js",
     "seed": "node src/seed.js",
     "seed:homepage-menu": "node src/seedHomepageMenu.js",

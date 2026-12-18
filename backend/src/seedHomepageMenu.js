@@ -2,23 +2,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { categories, menuData } from '../../frontend/homepage-source/src/data/menuData.js';
+import { categoryImageFallbacks } from '../../frontend/homepage-source/src/data/menuImageFallbacks.js';
 import { pool } from './db.js';
 
 const publicDirectory = fileURLToPath(new URL('../../frontend/public/', import.meta.url));
-
-const categoryImageFallbacks = {
-  chai: '/images/gallery/chai.png',
-  coffee: '/images/gallery/coffee.png',
-  shakes: '/images/gallery/oreo.png',
-  pizza: '/images/pizza/pizza.png',
-  burger: '/images/gallery/burger.png',
-  sandwich: '/images/gallery/sandwich.png',
-  fries: '/images/gallery/fries.png',
-  maggi: '/images/gallery/maggi.png',
-  patties: '/images/snacks.jpg',
-  bread: '/images/gallery/garlic-bread.png',
-  potato: '/images/snacks.jpg',
-};
 
 const normalizeName = (value) => String(value).trim().toLowerCase();
 

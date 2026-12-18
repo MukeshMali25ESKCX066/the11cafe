@@ -51,6 +51,9 @@ try {
     if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
   };
   await ensureColumn('cafe_tables', 'area', "ENUM('INDOOR','OUTDOOR') NOT NULL DEFAULT 'INDOOR'");
+  await ensureColumn('cafe_tables', 'cafe_id', 'INT NOT NULL DEFAULT 1');
+  await ensureIndex('cafe_tables', 'idx_cafe_tables_cafe', 'INDEX idx_cafe_tables_cafe(cafe_id)');
+  await ensureForeignKey('cafe_tables', 'fk_cafe_tables_cafe', 'FOREIGN KEY (cafe_id) REFERENCES cafes(id)');
   const userColumns = [
     ['cafe_id', 'INT NOT NULL DEFAULT 1'],
     ['two_factor_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],

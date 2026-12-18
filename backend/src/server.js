@@ -827,7 +827,7 @@ app.post('/api/tables',...staff,async(req,res)=>{
  const name=String(req.body.table_name||'').trim(),area=String(req.body.area||'INDOOR').trim().toUpperCase();
  if(!name||name.length>60)return res.status(400).json({error:'Table name is required and must be 60 characters or fewer'});
  if(!['INDOOR','OUTDOOR'].includes(area))return res.status(400).json({error:'Choose Indoor or Outdoor for the table location'});
- try {const token=crypto.randomBytes(24).toString('hex');const [r]=await pool.query('INSERT INTO cafe_tables(table_name,area,qr_token) VALUES(?,?,?)',[name,area,token]);res.status(201).json({id:r.insertId,table_name:name,area,qr_token:token});}
+ try {const token=crypto.randomBytes(24).toString('hex');const [r]=await pool.query('INSERT INTO cafe_tables(cafe_id,table_name,area,qr_token) VALUES(?,?,?,?)',[req.user.cafe_id,name,area,token]);res.status(201).json({id:r.insertId,table_name:name,area,qr_token:token});}
  catch(e){if(e.code==='ER_DUP_ENTRY')return res.status(409).json({error:'A table with that name already exists'});console.error('Table creation failed:',e);return res.status(500).json({error:'Could not create table'});}
 });
 app.delete('/api/tables/:id',...staff,async(req,res)=>{

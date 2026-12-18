@@ -53,6 +53,8 @@ Run `npm run seed:homepage-menu -- --dry-run` to validate the catalog and image 
 
 Backend runs at `http://localhost:5000`. Change the default seeded passwords immediately after first login. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
 
+`npm start` runs the idempotent database migration before starting the API. For local development with `npm run dev`, run `npm run migrate` first.
+
 ### 3. Frontend
 ```bash
 cd frontend
@@ -66,7 +68,7 @@ Open `http://localhost:5173`. Vite proxies `/api` and `/socket.io` to the backen
 
 The homepage Reviews section displays only genuine reviews returned by Google Places API (New); it does not contain sample or manually invented reviews. Replace the `GOOGLE_PLACES_API_KEY` and `GOOGLE_PLACE_ID` placeholders in `backend/.env` and enable Places API (New) for the key. Keep the API key server-side and restrict it in Google Cloud. Until configured, the homepage explains that reviews are unavailable rather than showing fabricated content.
 
-The existing Google review link in **Security** and the customer session-close review prompt remain unchanged. After homepage source changes, run `npm run build` from `frontend/homepage-source`; its build updates `frontend/public/homepage`, which is the homepage embedded by the main app.
+The existing Google review link in **Security** and the customer session-close review prompt remain unchanged. The homepage retains its original menu if the live catalog has not been imported yet, while still showing dashboard-only items. After homepage source changes, run `npm run build` from `frontend/homepage-source`; its build updates `frontend/public/homepage`. For Vercel, set the Root Directory to `frontend` so the static assets in `frontend/public/images` are included with the deployment.
 
 ## Customer Khata
 
@@ -100,7 +102,7 @@ The repository includes `frontend/vercel.json` for the Vite single-page app and 
 3. In Vercel, set the project Root Directory to `frontend`.
 4. Set `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
 5. Set Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to your Vercel production origin.
-6. Run `npm run migrate`, `npm run seed:homepage-menu`, and `npm run seed` in the backend once for the deployed database.
+6. Render's `npm start` automatically applies database migrations on each deployment. Run `npm run seed:homepage-menu` and `npm run seed` in the backend once for the deployed database.
 
 Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 

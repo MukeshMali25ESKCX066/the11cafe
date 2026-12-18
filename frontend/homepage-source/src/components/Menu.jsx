@@ -19,6 +19,7 @@ import {
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 
+import { originalHomepageMenu, withOriginalHomepageMenu } from "../data/menuCatalog.js";
 import "../styles/Menu.css";
 
 gsap.registerPlugin(useGSAP);
@@ -120,7 +121,7 @@ function Menu() {
   const [visibleCount, setVisibleCount] =
     useState(8);
 
-  const [menuData, setMenuData] = useState([]);
+  const [menuData, setMenuData] = useState(originalHomepageMenu);
   const [menuLoading, setMenuLoading] = useState(true);
   const [menuError, setMenuError] = useState("");
 
@@ -159,7 +160,7 @@ function Menu() {
         }
 
         if (active) {
-          setMenuData(items);
+          setMenuData(withOriginalHomepageMenu(items));
           setMenuError("");
         }
 
