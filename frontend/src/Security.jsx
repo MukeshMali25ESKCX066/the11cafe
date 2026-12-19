@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import './security.css';
 
+const failureReasonLabel={
+  INVALID_PASSWORD:'Incorrect password',
+  PASSWORD_LOCKED:'Account temporarily locked',
+  INVALID_TWO_FACTOR_CODE:'Invalid or reused authenticator code',
+  INVALID_RECOVERY_CODE:'Invalid or already-used recovery code',
+  TWO_FACTOR_LOCKED:'Second-factor temporarily locked'
+};
+
 export default function Security({ api, auth }) {
   const [status, setStatus] = useState(null);
   const [activity, setActivity] = useState([]);
@@ -372,13 +380,14 @@ export default function Security({ api, auth }) {
         ) : (
           <div className="security-table-wrap">
             <table className="security-activity-table">
-              <thead><tr><th>Device</th><th>Method</th><th>Status</th><th>IP address</th><th>Date</th></tr></thead>
+              <thead><tr><th>Device</th><th>Method</th><th>Status</th><th>Failure reason</th><th>IP address</th><th>Date</th></tr></thead>
               <tbody>
                 {activity.map(entry => (
                   <tr key={entry.id}>
                     <td><strong>{entry.device_name || 'Unknown device'}</strong><small>{entry.browser || 'Unknown browser'}</small></td>
                     <td>{entry.auth_method === 'TWO_FACTOR' ? 'Authenticator' : 'Password'}</td>
                     <td><span className={`security-activity-status ${entry.status.toLowerCase()}`}>{entry.status.toLowerCase()}</span></td>
+                    <td>{failureReasonLabel[entry.failure_reason]||'—'}</td>
                     <td>{entry.ip_address || 'Unavailable'}</td>
                     <td>{new Date(entry.created_at).toLocaleString()}</td>
                   </tr>

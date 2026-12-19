@@ -38,8 +38,14 @@ import {
  createRecoveryCodes, decryptTotpSecret, encryptTotpSecret, createTotpSecret,
  hashRecoveryCode, matchingTotpStep
 } from './totp.js';
+import {
+ IP_LOGIN_REQUEST_LIMIT, IP_LOGIN_WINDOW_SECONDS, MAX_AUTH_FAILURES,
+ hashAuthIdentity, nextAuthFailureState, normalizeLoginIdentifier
+} from './auth-security.js';
 dotenv.config();
 const app = express();
+const trustedProxyCidrs=String(process.env.TRUSTED_PROXY_CIDRS||'').split(',').map(value=>value.trim()).filter(Boolean);
+app.set('trust proxy',trustedProxyCidrs.length?trustedProxyCidrs:false);
 const httpServer=createServer(app);
 const allowedOrigins = new Set((process.env.FRONTEND_URL || 'http://localhost:5173,http://localhost:5174').split(',').map(origin=>origin.trim()).filter(Boolean));
 if(process.env.NODE_ENV!=='production'){
@@ -86,6 +92,7 @@ io.on('connection',socket=>{
   }
   socket.join('kitchen');
   socket.join(`staff:${Number(socket.data.user.cafe_id)}`);
+  if(socket.data.user.role==='ADMIN')socket.join(`admin:${Number(socket.data.user.cafe_id)}`);
   if(typeof acknowledge==='function')acknowledge({ok:true});
  });
  socket.on('customer:subscribe',async(payload,acknowledge)=>{
@@ -233,13 +240,13 @@ function parseStaffNotification(row){
  if(typeof payload==='string')payload=JSON.parse(payload);
  return {...row,id:Number(row.id),cafe_id:Number(row.cafe_id),reminder_count:Number(row.reminder_count||0),payload};
 }
-async function createStaffNotification(connection,{cafeId,eventKey,type,orderId=null,sessionId=null,paymentRequestId=null,payload}){
+async function createStaffNotification(connection,{cafeId,eventKey,type,orderId=null,sessionId=null,paymentRequestId=null,orderPaymentRequestId=null,payload}){
  const [result]=await connection.query(
-  `INSERT INTO staff_notifications(cafe_id,event_key,notification_type,order_id,session_id,payment_request_id,payload,reminder_count,next_reminder_at)
-   VALUES(?,?,?,?,?,?,?,0,DATE_ADD(NOW(),INTERVAL ${NOTIFICATION_REMINDER_INTERVAL_SECONDS} SECOND))
+  `INSERT INTO staff_notifications(cafe_id,event_key,notification_type,order_id,session_id,payment_request_id,order_payment_request_id,payload,reminder_count,next_reminder_at)
+   VALUES(?,?,?,?,?,?,?,?,0,DATE_ADD(NOW(),INTERVAL ${NOTIFICATION_REMINDER_INTERVAL_SECONDS} SECOND))
    ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),payload=VALUES(payload),read_at=NULL,resolved_at=NULL,
     reminder_count=0,next_reminder_at=DATE_ADD(NOW(),INTERVAL ${NOTIFICATION_REMINDER_INTERVAL_SECONDS} SECOND),created_at=CURRENT_TIMESTAMP`,
-  [cafeId,eventKey,type,orderId,sessionId,paymentRequestId,JSON.stringify(payload)]
+  [cafeId,eventKey,type,orderId,sessionId,paymentRequestId,orderPaymentRequestId,JSON.stringify(payload)]
  );
  const [[row]]=await connection.query('SELECT * FROM staff_notifications WHERE id=?',[result.insertId]);
  if(!row)throw new Error('The saved notification could not be reloaded');
@@ -265,7 +272,7 @@ async function updateUpiNotificationReference(connection,paymentRequestId,custom
 }
 function publishStaffNotification(notification){
  if(!notification)return;
- const room=`staff:${notification.cafe_id}`;
+ const room=notificationRoom(notification);
  io.to(room).emit('notification:new',notification);
  if(notification.notification_type==='BILL_REQUESTED')io.to(room).emit('bill:requested',notification);
  if(notification.notification_type==='UPI_PAYMENT_REQUESTED')io.to(room).emit('payment:upi_requested',notification);
@@ -274,14 +281,18 @@ function publishStaffNotification(notification){
 }
 function publishNotificationChanges(event,notifications){
  for(const notification of notifications){
-  io.to(`staff:${notification.cafe_id}`).emit(event,notification);
+  io.to(notificationRoom(notification)).emit(event,notification);
  }
 }
-async function resolveStaffNotifications(connection,{cafeId,orderId,sessionId,paymentRequestId,types}){
+function notificationRoom(notification){
+ return `${notification.notification_type==='LOGIN_SECURITY_ALERT'?'admin':'staff'}:${notification.cafe_id}`;
+}
+async function resolveStaffNotifications(connection,{cafeId,orderId,sessionId,paymentRequestId,orderPaymentRequestId,types}){
  const conditions=[],values=[cafeId];
  if(orderId){conditions.push('order_id=?');values.push(orderId);}
  if(sessionId){conditions.push('session_id=?');values.push(sessionId);}
  if(paymentRequestId){conditions.push('payment_request_id=?');values.push(paymentRequestId);}
+ if(orderPaymentRequestId){conditions.push('order_payment_request_id=?');values.push(orderPaymentRequestId);}
  if(!conditions.length)return[];
  let typeCondition='';
  if(types?.length){
@@ -300,6 +311,85 @@ async function resolveStaffNotifications(connection,{cafeId,orderId,sessionId,pa
   ids
  );
  return rows.map(row=>({id:Number(row.id),cafe_id:Number(row.cafe_id)}));
+}
+function parseOrderPaymentItems(value){
+ const items=typeof value==='string'?JSON.parse(value):value;
+ if(!Array.isArray(items)||!items.length)throw new Error('The saved order items are invalid');
+ return items;
+}
+async function createVerifiedOrder(connection,request,table,actorId){
+ const items=parseOrderPaymentItems(request.items);
+ const total=money(items.reduce((sum,item)=>sum+Number(item.line_total),0));
+ if(total<=0||total!==money(request.amount))throw new Error('The saved payment amount does not match the order');
+ const [existing]=await connection.query('SELECT id FROM orders WHERE client_request_id=? FOR UPDATE',[request.client_request_id]);
+ if(existing.length)throw new Error('An order already exists for this payment request');
+ const [[slip]]=await connection.query(
+  'SELECT COALESCE(MAX(slip_no),0)+1 slip_no FROM orders WHERE session_id=?',
+  [request.session_id]
+ );
+ const orderNumber=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+ const [created]=await connection.query(
+  'INSERT INTO orders(session_id,order_number,slip_no,client_request_id) VALUES(?,?,?,?)',
+  [request.session_id,orderNumber,slip.slip_no,request.client_request_id]
+ );
+ const itemIds=[...new Set(items.map(item=>Number(item.menu_item_id)).filter(Number.isSafeInteger))];
+ const [availableItems]=itemIds.length
+  ?await connection.query(`SELECT id FROM menu_items WHERE id IN (${itemIds.map(()=>'?').join(',')})`,itemIds)
+  :[[]];
+ const existingItemIds=new Set(availableItems.map(item=>Number(item.id)));
+ for(const item of items){
+  const quantity=Number(item.quantity);
+  const unitPrice=money(item.unit_price);
+  const lineTotal=money(item.line_total);
+  if(!Number.isSafeInteger(quantity)||quantity<1||quantity>50||unitPrice<0||lineTotal!==money(unitPrice*quantity)){
+   throw new Error('The saved order contains invalid item details');
+  }
+  const menuItemId=existingItemIds.has(Number(item.menu_item_id))?Number(item.menu_item_id):null;
+  await connection.query(
+   'INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)',
+   [created.insertId,menuItemId,String(item.item_name).slice(0,150),unitPrice,quantity,lineTotal]
+  );
+ }
+ await connection.query(
+  `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type,changed_by)
+   VALUES(?,'ORDER_PLACED',NULL,'NEW','STAFF',?)`,
+  [created.insertId,actorId]
+ );
+ const [[billTotal]]=await connection.query(
+  `SELECT COALESCE(SUM(oi.line_total),0) subtotal
+   FROM orders o JOIN order_items oi ON oi.order_id=o.id
+   WHERE o.session_id=? AND o.status<>'CANCELLED'`,
+  [request.session_id]
+ );
+ await connection.query(
+  `UPDATE bills SET subtotal=?,grand_total=?,
+   amount_due=GREATEST(?-paid_amount,0),
+   payment_status=CASE WHEN paid_amount>=? THEN 'PAID' WHEN paid_amount>0 THEN 'PARTIAL' ELSE 'UNPAID' END
+   WHERE session_id=?`,
+  [billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,request.session_id]
+ );
+ const notification=await createStaffNotification(connection,{
+  cafeId:Number(request.cafe_id),
+  eventKey:`ORDER:${created.insertId}`,
+  type:'NEW_ORDER',
+  orderId:Number(created.insertId),
+  sessionId:Number(request.session_id),
+  payload:{
+   order_id:Number(created.insertId),
+   session_id:Number(request.session_id),
+   table_name:table.table_name,
+   slip_no:Number(slip.slip_no),
+   status:'NEW',
+   total,
+   items:items.map(item=>({
+    item_name:String(item.item_name),
+    quantity:Number(item.quantity),
+    unit_price:Number(item.unit_price),
+    line_total:Number(item.line_total)
+   }))
+  }
+ });
+ return {orderId:Number(created.insertId),orderNumber,slipNo:Number(slip.slip_no),total,notification};
 }
 async function createSessionEndNotification(connection,sessionId){
  const [[bill]]=await connection.query(
@@ -333,7 +423,7 @@ async function createSessionEndNotification(connection,sessionId){
 async function dispatchDueNotificationReminders(){
  const [due]=await pool.query(
   `SELECT id,cafe_id,reminder_count FROM staff_notifications
-  WHERE resolved_at IS NULL AND reminder_count<${MAX_NOTIFICATION_REMINDERS} AND next_reminder_at<=NOW()
+  WHERE resolved_at IS NULL AND notification_type<>'LOGIN_SECURITY_ALERT' AND reminder_count<${MAX_NOTIFICATION_REMINDERS} AND next_reminder_at<=NOW()
    ORDER BY next_reminder_at,id LIMIT 50`
  );
  for(const row of due){
@@ -451,24 +541,196 @@ async function writeSecurityEvent(executor,req,userId,eventType){
   [userId,eventType,req.ip||null]);
 }
 
-async function writeLoginActivity(executor,req,userId,authMethod,status,sessionId=null){
+async function writeLoginActivity(executor,req,userId,authMethod,status,sessionId=null,failureReason=null){
  const {device,browser}=requestDevice(req);
  const [result]=await executor.query(
-  'INSERT INTO user_login_activity(user_id,auth_method,status,device_name,browser,ip_address,session_id) VALUES(?,?,?,?,?,?,?)',
-  [userId,authMethod,status,device,browser,req.ip||null,sessionId]
+  'INSERT INTO user_login_activity(user_id,auth_method,status,failure_reason,device_name,browser,ip_address,session_id) VALUES(?,?,?,?,?,?,?,?)',
+  [userId,authMethod,status,failureReason,device,browser,req.ip||null,sessionId]
  );
  return result.insertId;
+}
+async function writeAuthAttemptAudit(executor,req,{userId=null,accountHash=null,authMethod,outcome,failureReason=null}){
+ await executor.query(
+  'INSERT INTO auth_attempt_audit(user_id,account_hash,auth_method,outcome,failure_reason,ip_address) VALUES(?,?,?,?,?,?)',
+  [userId,accountHash,authMethod,outcome,failureReason,req.ip||null]
+ );
+}
+async function lockAuthLimit(connection,scope,identityHash){
+ await connection.query(
+  'INSERT IGNORE INTO auth_login_limits(limit_scope,identity_hash) VALUES(?,?)',
+  [scope,identityHash]
+ );
+ const [[row]]=await connection.query(
+  `SELECT limit_scope,identity_hash,failed_attempts,lock_level,locked_until,
+   GREATEST(0,TIMESTAMPDIFF(SECOND,NOW(),locked_until)) remaining_seconds,
+   (locked_until IS NOT NULL AND locked_until<=NOW()) lock_expired
+   FROM auth_login_limits WHERE limit_scope=? AND identity_hash=? FOR UPDATE`,
+  [scope,identityHash]
+ );
+ if(!row)throw new Error('Authentication limit record could not be loaded');
+ return row;
+}
+async function clearExpiredAuthLock(connection,req,row,user,authMethod,accountHash){
+ if(!Number(row.lock_expired))return;
+ await connection.query(
+  'UPDATE auth_login_limits SET locked_until=NULL,failed_attempts=0 WHERE limit_scope=? AND identity_hash=?',
+  [row.limit_scope,row.identity_hash]
+ );
+ if(user?.id){
+  await writeSecurityEvent(connection,req,user.id,`${row.limit_scope.toLowerCase()}_lockout_expired`);
+ }
+ await writeAuthAttemptAudit(connection,req,{
+  userId:user?.id||null,accountHash,authMethod,outcome:'PENDING',failureReason:'LOCKOUT_EXPIRED'
+ });
+ row.locked_until=null;
+ row.remaining_seconds=0;
+ row.lock_expired=0;
+}
+async function recordAuthFailure(connection,req,{scope,identityHash,user,authMethod,failureReason,accountHash,loginActivityId=null}){
+ const row=await lockAuthLimit(connection,scope,identityHash);
+ if(Number(row.remaining_seconds)>0){
+  await writeAuthAttemptAudit(connection,req,{
+   userId:user?.id||null,accountHash,authMethod,outcome:'LOCKED',failureReason:`${scope}_LOCKED`
+  });
+  if(user?.id){
+   if(loginActivityId)await connection.query(
+    "UPDATE user_login_activity SET failure_reason=? WHERE id=? AND user_id=? AND status='PENDING'",
+    [`${scope}_LOCKED`,loginActivityId,user.id]
+   );
+   else await writeLoginActivity(connection,req,user.id,authMethod==='PASSWORD'?'PASSWORD':'TWO_FACTOR','FAILED',null,`${scope}_LOCKED`);
+  }
+  return {locked:true,remainingAttempts:0,remainingSeconds:Number(row.remaining_seconds),lockoutMinutes:0,lockLevel:Number(row.lock_level)};
+ }
+ await clearExpiredAuthLock(connection,req,row,user,authMethod,accountHash);
+ const next=nextAuthFailureState(row.failed_attempts,row.lock_level,scope);
+ await connection.query(
+  `UPDATE auth_login_limits SET failed_attempts=?,lock_level=?,
+   locked_until=CASE WHEN ?=0 THEN NULL ELSE TIMESTAMPADD(MINUTE,?,NOW()) END
+   WHERE limit_scope=? AND identity_hash=?`,
+  [next.failedAttempts,next.lockLevel,next.lockoutMinutes,next.lockoutMinutes,scope,identityHash]
+ );
+ const outcome=next.lockoutMinutes?'LOCKED':'FAILED';
+ await writeAuthAttemptAudit(connection,req,{
+  userId:user?.id||null,accountHash,authMethod,outcome,failureReason
+ });
+ if(user?.id){
+  if(loginActivityId)await connection.query(
+   "UPDATE user_login_activity SET failure_reason=? WHERE id=? AND user_id=? AND status='PENDING'",
+   [failureReason,loginActivityId,user.id]
+  );
+  else await writeLoginActivity(connection,req,user.id,authMethod==='PASSWORD'?'PASSWORD':'TWO_FACTOR','FAILED',null,failureReason);
+ }
+ if(next.lockoutMinutes&&user?.id){
+  const eventType=scope==='PASSWORD'?'password_lockout':'two_factor_lockout';
+  await writeSecurityEvent(connection,req,user.id,eventType);
+  const notification=await createStaffNotification(connection,{
+   cafeId:Number(user.cafe_id),
+   eventKey:`LOGIN_SECURITY:${scope}:${user.id}:${next.lockLevel}:${crypto.randomUUID()}`,
+   type:'LOGIN_SECURITY_ALERT',
+   payload:{
+    account_name:user.name,
+    account_email:user.email,
+    auth_method:authMethod,
+    failure_reason:failureReason,
+    ip_address:req.ip||null,
+    attempt_count:MAX_AUTH_FAILURES,
+    lockout_minutes:next.lockoutMinutes,
+    lock_level:next.lockLevel,
+    attempted_at:new Date().toISOString()
+   }
+  });
+  return {...next,locked:true,remainingSeconds:next.lockoutMinutes*60,notification};
+ }
+ return {...next,locked:false,remainingSeconds:0,notification:null};
+}
+async function resetAuthLimit(connection,scope,identityHash){
+ await connection.query(
+  'UPDATE auth_login_limits SET failed_attempts=0,lock_level=0,locked_until=NULL WHERE limit_scope=? AND identity_hash=?',
+  [scope,identityHash]
+ );
+}
+async function consumeLoginIpRequest(req){
+ const ip=String(req.ip||req.socket.remoteAddress||'unknown');
+ const ipHash=hashAuthIdentity('IP',ip,process.env.JWT_SECRET);
+ const email=normalizeLoginIdentifier(req.body?.email);
+ const accountHash=email?hashAuthIdentity('ACCOUNT',email,process.env.JWT_SECRET):null;
+ const connection=await pool.getConnection();
+ let transaction=false;
+ try{
+  await connection.beginTransaction();transaction=true;
+  await connection.query(
+   `INSERT IGNORE INTO auth_ip_rate_limits(ip_hash,request_count,window_started_at,window_ends_at)
+    VALUES(?,0,NOW(),DATE_ADD(NOW(),INTERVAL ${IP_LOGIN_WINDOW_SECONDS} SECOND))`,
+   [ipHash]
+  );
+  const [[limit]]=await connection.query(
+   `SELECT request_count,window_ends_at,
+    GREATEST(1,TIMESTAMPDIFF(SECOND,NOW(),window_ends_at)) retry_after_seconds,
+    (window_ends_at<=NOW()) window_expired
+    FROM auth_ip_rate_limits WHERE ip_hash=? FOR UPDATE`,
+   [ipHash]
+  );
+  if(Number(limit.window_expired)){
+   await connection.query(
+    `UPDATE auth_ip_rate_limits SET request_count=1,window_started_at=NOW(),
+     window_ends_at=DATE_ADD(NOW(),INTERVAL ${IP_LOGIN_WINDOW_SECONDS} SECOND) WHERE ip_hash=?`,
+    [ipHash]
+   );
+   await connection.commit();transaction=false;
+   return {allowed:true,remaining:IP_LOGIN_REQUEST_LIMIT-1};
+  }
+  if(Number(limit.request_count)>=IP_LOGIN_REQUEST_LIMIT){
+   if(Number(limit.request_count)===IP_LOGIN_REQUEST_LIMIT){
+    await writeAuthAttemptAudit(connection,req,{
+     accountHash,authMethod:req.path.includes('recovery')?'RECOVERY':req.path.includes('2fa')?'TWO_FACTOR':'PASSWORD',
+     outcome:'LOCKED',failureReason:'IP_RATE_LIMIT'
+    });
+   }
+   await connection.commit();transaction=false;
+   return {allowed:false,remaining:0,retryAfterSeconds:Number(limit.retry_after_seconds)};
+  }
+  const [result]=await connection.query(
+   'UPDATE auth_ip_rate_limits SET request_count=request_count+1 WHERE ip_hash=? AND window_ends_at>NOW()',
+   [ipHash]
+  );
+  if(!result.affectedRows)throw new Error('Login request window changed unexpectedly');
+  await connection.commit();transaction=false;
+  return {allowed:true,remaining:IP_LOGIN_REQUEST_LIMIT-Number(limit.request_count)-1};
+ }catch(error){
+  if(transaction){try{await connection.rollback()}catch(rollbackError){console.error('Login IP limiter rollback failed:',rollbackError)}}
+  throw error;
+ }finally{connection.release();}
+}
+async function enforceSharedLoginIpLimit(req,res,next){
+ try{
+  const limit=await consumeLoginIpRequest(req);
+  res.setHeader('RateLimit-Limit',String(IP_LOGIN_REQUEST_LIMIT));
+  res.setHeader('RateLimit-Remaining',String(limit.remaining));
+  if(!limit.allowed){
+   res.setHeader('Retry-After',String(limit.retryAfterSeconds));
+   return res.status(429).json({
+    error:'Too many login requests. Try again later.',
+    locked:true,
+    retry_after_seconds:limit.retryAfterSeconds
+   });
+  }
+  next();
+ }catch(error){
+  console.error('Shared login IP limit check failed:',error);
+  res.status(503).json({error:'Login service unavailable. Please try again later.'});
+ }
 }
 
 app.get('/api/notifications',...khataStaff,async(req,res)=>{
  try{
   const cafeId=customerCafeId(req.user);
+  const securityVisibility=req.user.role==='ADMIN'?"":" AND notification_type<>'LOGIN_SECURITY_ALERT'";
   const [pending]=await pool.query(
-   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NULL ORDER BY created_at DESC,id DESC`,
+   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NULL${securityVisibility} ORDER BY created_at DESC,id DESC`,
    [cafeId]
   );
   const [history]=await pool.query(
-   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 100`,
+   `SELECT * FROM staff_notifications WHERE cafe_id=? AND resolved_at IS NOT NULL${securityVisibility} ORDER BY created_at DESC,id DESC LIMIT 100`,
    [cafeId]
   );
   const rows=[...pending,...history].sort((left,right)=>new Date(right.created_at)-new Date(left.created_at));
@@ -478,10 +740,43 @@ app.get('/api/notifications',...khataStaff,async(req,res)=>{
   res.status(500).json({error:'Could not load notifications'});
  }
 });
+app.patch('/api/notifications/:id/acknowledge-security',...admin,async(req,res)=>{
+ const notificationId=Number(req.params.id),cafeId=customerCafeId(req.user);
+ if(!Number.isSafeInteger(notificationId)||notificationId<1)return res.status(400).json({error:'Invalid notification ID'});
+ try{
+  const [result]=await pool.query(
+   `UPDATE staff_notifications SET read_at=COALESCE(read_at,NOW()),resolved_at=COALESCE(resolved_at,NOW()),next_reminder_at=NULL
+    WHERE id=? AND cafe_id=? AND notification_type='LOGIN_SECURITY_ALERT' AND resolved_at IS NULL`,
+   [notificationId,cafeId]
+  );
+  if(!Number(result.affectedRows)){
+   const [[existing]]=await pool.query(
+    'SELECT * FROM staff_notifications WHERE id=? AND cafe_id=? AND notification_type=?',
+    [notificationId,cafeId,'LOGIN_SECURITY_ALERT']
+   );
+   if(!existing)return res.status(404).json({error:'Security notification not found'});
+   return res.json(parseStaffNotification(existing));
+  }
+  const [[row]]=await pool.query('SELECT * FROM staff_notifications WHERE id=? AND cafe_id=?',[notificationId,cafeId]);
+  const notification=parseStaffNotification(row);
+  publishNotificationChanges('notification:resolved',[notification]);
+  res.json(notification);
+ }catch(error){
+  console.error('Security notification acknowledgement failed:',error);
+  res.status(500).json({error:'Could not acknowledge this security notification'});
+ }
+});
 app.patch('/api/notifications/:id/read',...khataStaff,async(req,res)=>{
  const notificationId=Number(req.params.id),cafeId=customerCafeId(req.user);
  if(!Number.isSafeInteger(notificationId)||notificationId<1)return res.status(400).json({error:'Invalid notification ID'});
  try{
+  const [[existing]]=await pool.query(
+   'SELECT notification_type FROM staff_notifications WHERE id=? AND cafe_id=?',
+   [notificationId,cafeId]
+  );
+  if(!existing||(existing.notification_type==='LOGIN_SECURITY_ALERT'&&req.user.role!=='ADMIN')){
+   return res.status(404).json({error:'Notification not found'});
+  }
   await pool.query(
    'UPDATE staff_notifications SET read_at=COALESCE(read_at,NOW()) WHERE id=? AND cafe_id=?',
    [notificationId,cafeId]
@@ -593,39 +888,102 @@ app.patch('/api/customers/:id',...khataStaff,async(req,res)=>{
  }
 });
 
-app.post('/api/auth/login',async(req,res)=>{
+const dummyLoginPasswordHash=bcrypt.hash(crypto.randomBytes(32).toString('hex'),12);
+app.post('/api/auth/login',enforceSharedLoginIpLimit,async(req,res)=>{
  let connection;
  let transaction=false;
+ let notification=null;
  try{
-  const {email,password}=req.body;
+  const email=normalizeLoginIdentifier(req.body?.email);
+  const password=req.body?.password;
+  const identityHash=hashAuthIdentity('PASSWORD',email,process.env.JWT_SECRET);
+  const accountHash=email?hashAuthIdentity('ACCOUNT',email,process.env.JWT_SECRET):null;
   connection=await pool.getConnection();
   await connection.beginTransaction();
   transaction=true;
-  const [rows]=await connection.query('SELECT * FROM users WHERE email=? AND active=1',[String(email||'').toLowerCase()]);
-  if(!rows.length){
-   await connection.rollback();transaction=false;
-   return res.status(401).json({error:'Invalid email or password'});
+  let user=null;
+  if(email){
+   const [users]=await connection.query(
+    'SELECT id,cafe_id,name,email,password_hash,role,active,two_factor_enabled,token_version FROM users WHERE email=? LIMIT 1',
+    [email]
+   );
+   user=users[0]||null;
   }
-  const user=rows[0];
-  if(!await bcrypt.compare(password||'',user.password_hash)){
-   await writeLoginActivity(connection,req,user.id,'PASSWORD','FAILED');
+  const limit=await lockAuthLimit(connection,'PASSWORD',identityHash);
+  await clearExpiredAuthLock(connection,req,limit,user,'PASSWORD',accountHash);
+  if(Number(limit.remaining_seconds)>0){
+   await writeAuthAttemptAudit(connection,req,{
+    userId:user?.id||null,accountHash,authMethod:'PASSWORD',outcome:'LOCKED',failureReason:'PASSWORD_LOCKED'
+   });
+   if(user)await writeLoginActivity(connection,req,user.id,'PASSWORD','FAILED',null,'PASSWORD_LOCKED');
    await connection.commit();transaction=false;
-   return res.status(401).json({error:'Invalid email or password'});
+   return res.status(423).json({
+    error:'Too many failed attempts. Try again later.',
+    locked:true,
+    remaining_attempts:0,
+    retry_after_seconds:Number(limit.remaining_seconds)
+   });
   }
+  const usableUser=user&&Number(user.active)===1?user:null;
+  const passwordMatches=await bcrypt.compare(
+   typeof password==='string'?password:'',
+   usableUser?user.password_hash:await dummyLoginPasswordHash
+  );
+  if(!usableUser||!passwordMatches){
+   const failure=await recordAuthFailure(connection,req,{
+    scope:'PASSWORD',identityHash,user,authMethod:'PASSWORD',
+    failureReason:'INVALID_PASSWORD',accountHash
+   });
+   notification=failure.notification;
+   await connection.commit();transaction=false;
+   publishStaffNotification(notification);
+   if(failure.locked)return res.status(423).json({
+    error:'Too many failed attempts. Try again later.',
+    locked:true,
+    remaining_attempts:0,
+    retry_after_seconds:failure.remainingSeconds,
+    lock_level:failure.lockLevel
+   });
+   return res.status(401).json({error:'Invalid email or password',remaining_attempts:failure.remainingAttempts});
+  }
+  await resetAuthLimit(connection,'PASSWORD',identityHash);
   if(Number(user.two_factor_enabled)){
+   const twoFactorHash=hashAuthIdentity('TWO_FACTOR',user.id,process.env.JWT_SECRET);
+   const twoFactorLimit=await lockAuthLimit(connection,'TWO_FACTOR',twoFactorHash);
+   await clearExpiredAuthLock(connection,req,twoFactorLimit,user,'TWO_FACTOR',accountHash);
+   if(Number(twoFactorLimit.remaining_seconds)>0){
+    await writeAuthAttemptAudit(connection,req,{
+     userId:user.id,accountHash,authMethod:'TWO_FACTOR',outcome:'LOCKED',failureReason:'TWO_FACTOR_LOCKED'
+    });
+    await writeLoginActivity(connection,req,user.id,'TWO_FACTOR','FAILED',null,'TWO_FACTOR_LOCKED');
+    await connection.commit();transaction=false;
+    return res.status(423).json({
+     error:'Too many failed attempts. Try again later.',
+     locked:true,
+     remaining_attempts:0,
+     retry_after_seconds:Number(twoFactorLimit.remaining_seconds)
+    });
+   }
    const activityId=await writeLoginActivity(connection,req,user.id,'TWO_FACTOR','PENDING');
+   await writeAuthAttemptAudit(connection,req,{
+    userId:user.id,accountHash,authMethod:'PASSWORD',outcome:'PENDING'
+   });
    const challengeToken=signChallengeToken(user,activityId);
    await connection.commit();transaction=false;
-   return res.json({two_factor_required:true,challenge_token:challengeToken});
+   return res.json({two_factor_required:true,challenge_token:challengeToken,remaining_attempts:MAX_AUTH_FAILURES});
   }
   const session=await createSessionToken(connection,user,req,'password');
   await writeLoginActivity(connection,req,user.id,'PASSWORD','SUCCESS',session.sessionId);
+  await writeAuthAttemptAudit(connection,req,{
+   userId:user.id,accountHash,authMethod:'PASSWORD',outcome:'SUCCESS'
+  });
+  await writeSecurityEvent(connection,req,user.id,'password_login');
   await connection.commit();transaction=false;
   res.json({token:session.token,user:publicUser(user)});
  }catch(error){
   if(transaction){try{await connection.rollback()}catch(rollbackError){console.error('Login rollback failed:',rollbackError)}}
   console.error('Login request failed:',error);
-  res.status(500).json({error:'Login service unavailable; check server logs.'});
+  res.status(500).json({error:'Login service unavailable. Please try again later.'});
  }finally{
   if(connection)connection.release();
  }
@@ -710,7 +1068,7 @@ app.get('/api/auth/security/activity',...staff,async(req,res)=>{
    [req.user.id]
   );
   const [activity]=await pool.query(
-   'SELECT id,auth_method,status,device_name,browser,ip_address,session_id,created_at FROM user_login_activity WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 20',
+   'SELECT id,auth_method,status,failure_reason,device_name,browser,ip_address,session_id,created_at FROM user_login_activity WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 20',
    [req.user.id]
   );
   res.json(activity);
@@ -723,12 +1081,13 @@ async function completeTwoFactorLogin(req,res){
  catch{return res.status(401).json({error:'Verification challenge expired. Please sign in again.'})}
  let connection;
  let transaction=false;
+ let notification=null;
  try{
   connection=await pool.getConnection();
   await connection.beginTransaction();
   transaction=true;
   const [users]=await connection.query(
-   'SELECT id,name,email,role,active,two_factor_enabled,two_factor_secret_encrypted,token_version FROM users WHERE id=? AND active=1 AND two_factor_enabled=1 FOR UPDATE',
+   'SELECT id,cafe_id,name,email,role,active,two_factor_enabled,two_factor_secret_encrypted,token_version FROM users WHERE id=? AND active=1 AND two_factor_enabled=1 FOR UPDATE',
    [challenge.id]
   );
   let user=users[0];
@@ -742,12 +1101,50 @@ async function completeTwoFactorLogin(req,res){
    [challenge.login_activity_id,user.id,'PENDING']
   );
   if(!activity){await connection.rollback();transaction=false;return res.status(401).json({error:'Verification challenge is no longer valid. Please sign in again.'});}
+  const accountHash=hashAuthIdentity('ACCOUNT',normalizeLoginIdentifier(user.email),process.env.JWT_SECRET);
+  const identityHash=hashAuthIdentity('TWO_FACTOR',user.id,process.env.JWT_SECRET);
+  const limit=await lockAuthLimit(connection,'TWO_FACTOR',identityHash);
+  await clearExpiredAuthLock(connection,req,limit,user,'TWO_FACTOR',accountHash);
+  if(Number(limit.remaining_seconds)>0){
+   await connection.query(
+    "UPDATE user_login_activity SET status='FAILED',failure_reason='TWO_FACTOR_LOCKED' WHERE id=? AND user_id=? AND status='PENDING'",
+    [activity.id,user.id]
+   );
+   await writeAuthAttemptAudit(connection,req,{
+    userId:user.id,accountHash,authMethod:'TWO_FACTOR',outcome:'LOCKED',failureReason:'TWO_FACTOR_LOCKED'
+   });
+   await connection.commit();transaction=false;
+   return res.status(423).json({
+    error:'Too many failed attempts. Try again later.',
+    locked:true,
+    remaining_attempts:0,
+    retry_after_seconds:Number(limit.remaining_seconds)
+   });
+  }
+  const recoveryLogin=typeof req.body?.recovery_code==='string'&&req.body.recovery_code.trim()!=='';
+  const authMethod=recoveryLogin?'RECOVERY':'TWO_FACTOR';
   const verified=await verifyUserSecondFactor(connection,user,req.body||{});
   if(!verified){
-   await connection.rollback();transaction=false;
-   await writeLoginActivity(pool,req,user.id,'TWO_FACTOR','FAILED');
-   return res.status(401).json({error:'Invalid or already-used authenticator or recovery code.'});
+   const failure=await recordAuthFailure(connection,req,{
+    scope:'TWO_FACTOR',identityHash,user,authMethod,
+    failureReason:recoveryLogin?'INVALID_RECOVERY_CODE':'INVALID_TWO_FACTOR_CODE',
+    accountHash,loginActivityId:activity.id
+   });
+   notification=failure.notification;
+   await connection.commit();transaction=false;
+   publishStaffNotification(notification);
+   if(failure.locked)return res.status(423).json({
+    error:'Too many failed attempts. Try again later.',
+    locked:true,
+    remaining_attempts:0,
+    retry_after_seconds:failure.remainingSeconds
+   });
+   return res.status(401).json({
+    error:'Invalid or already-used authenticator or recovery code.',
+    remaining_attempts:failure.remainingAttempts
+   });
   }
+  await resetAuthLimit(connection,'TWO_FACTOR',identityHash);
   if(typeof req.body?.recovery_code==='string'&&req.body.recovery_code.trim()){
    await connection.query('UPDATE users SET token_version=token_version+1 WHERE id=?',[user.id]);
    await connection.query('UPDATE user_sessions SET revoked_at=NOW() WHERE user_id=? AND revoked_at IS NULL',[user.id]);
@@ -755,9 +1152,12 @@ async function completeTwoFactorLogin(req,res){
    user=updatedUser;
   }
   const session=await createSessionToken(connection,user,req,'authenticator');
-  await connection.query('UPDATE user_login_activity SET status=?,session_id=? WHERE id=? AND user_id=?',
+  await connection.query('UPDATE user_login_activity SET status=?,failure_reason=NULL,session_id=? WHERE id=? AND user_id=?',
    ['SUCCESS',session.sessionId,activity.id,user.id]);
-  await writeSecurityEvent(connection,req,user.id,'two_factor_login');
+  await writeAuthAttemptAudit(connection,req,{
+   userId:user.id,accountHash,authMethod,outcome:'SUCCESS'
+  });
+  await writeSecurityEvent(connection,req,user.id,recoveryLogin?'two_factor_recovery_login':'two_factor_login');
   await connection.commit();transaction=false;
   res.json({token:session.token,user:publicUser(user)});
  }catch(error){
@@ -768,8 +1168,8 @@ async function completeTwoFactorLogin(req,res){
  }
 }
 
-app.post('/api/auth/2fa/verify',twoFactorLimiter,completeTwoFactorLogin);
-app.post('/api/auth/2fa/recovery',twoFactorLimiter,completeTwoFactorLogin);
+app.post('/api/auth/2fa/verify',enforceSharedLoginIpLimit,twoFactorLimiter,completeTwoFactorLogin);
+app.post('/api/auth/2fa/recovery',enforceSharedLoginIpLimit,twoFactorLimiter,completeTwoFactorLogin);
 
 app.get('/api/auth/2fa/status',...staff,async(req,res)=>{
  try{
@@ -1027,99 +1427,227 @@ app.get('/api/customer/:token',async(req,res)=>{
  }catch(e){try{await conn.rollback()}catch(rollbackError){console.error('Customer menu rollback failed:',rollbackError)}console.error('Customer menu failed:',e);res.status(500).json({error:'Could not open menu'});}finally{conn.release();}
 });
 app.post('/api/customer/:token/orders',async(req,res)=>{
- const {items,notes,session_code,client_token,client_request_id}=req.body;
+ res.status(409).json({error:'Orders are created only after the cafe verifies payment. Start checkout from the cart.'});
+});
+app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
+ const {items,session_code,client_token,client_request_id}=req.body;
+ const method=String(req.body?.method||'').toUpperCase();
  if(!Array.isArray(items)||!items.length)return res.status(400).json({error:'Add at least one item'});
- if(!client_token||! /^[0-9a-f-]{36}$/i.test(client_token))return res.status(400).json({error:'Customer device token is required'});
- if(!client_request_id||! /^[0-9a-f-]{36}$/i.test(client_request_id))return res.status(400).json({error:'A unique order request ID is required'});
- const conn=await pool.getConnection();
- try{
-  await conn.beginTransaction();
-  const [t]=await conn.query('SELECT id FROM cafe_tables WHERE qr_token=? AND active=1',[req.params.token]);
-  if(!t.length)throw new Error('Invalid table QR');
-  const [ss]=await conn.query('SELECT * FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',[t[0].id,session_code]);
-  if(!ss.length)throw new Error('This customer session is closed');
-  const session=ss[0];
-  const [[existingOrder]]=await conn.query(
-   'SELECT id,order_number,slip_no FROM orders WHERE session_id=? AND client_request_id=?',
-   [session.id,client_request_id]
-  );
-  if(existingOrder){
-   const [[client]]=await conn.query(
-    'SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',
-    [session.id,client_token]
-   );
-   if(!client)throw new Error('This customer device is not registered for the session');
-   const [[total]]=await conn.query(
-    'SELECT COALESCE(SUM(line_total),0) total FROM order_items WHERE order_id=?',
-    [existingOrder.id]
-   );
-   await conn.commit();
-   return res.json({order_id:existingOrder.id,order_number:existingOrder.order_number,slip_no:existingOrder.slip_no,total:total.total,duplicate:true});
+ if(!['CASH','UPI'].includes(method))return res.status(400).json({error:'Choose cash or UPI payment'});
+ if(!/^[0-9a-f-]{36}$/i.test(String(client_token||'')))return res.status(400).json({error:'Customer device token is required'});
+ if(!/^[0-9a-f-]{36}$/i.test(String(client_request_id||'')))return res.status(400).json({error:'A unique payment request ID is required'});
+ const normalizedItems=[];
+ const seenItemIds=new Set();
+ for(const item of items){
+  const menuItemId=Number(item?.menu_item_id),quantity=Number(item?.quantity);
+  if(!Number.isSafeInteger(menuItemId)||menuItemId<1||!Number.isSafeInteger(quantity)||quantity<1||quantity>50||seenItemIds.has(menuItemId)){
+   return res.status(400).json({error:'Cart items or quantities are invalid'});
   }
-  if(session.status==='PAYMENT_REQUESTED')throw new Error('Ordering is locked because the final bill has been requested');
-  if(session.status!=='ACTIVE')throw new Error('This customer session is closed');
-  const ids=[...new Set(items.map(x=>Number(x.menu_item_id)))];
-  await conn.query('INSERT IGNORE INTO session_ordering_clients(session_id,client_token) VALUES(?,?)',[session.id,client_token]);
-  const [menu]=await conn.query(`SELECT id,name,price FROM menu_items WHERE available=1 AND id IN (${ids.map(()=>'?').join(',')})`,ids);
-  if(menu.length!==ids.length)throw new Error('One or more items are unavailable');
-  const [[slip]]=await conn.query('SELECT COALESCE(MAX(slip_no),0)+1 slip_no FROM orders WHERE session_id=?',[session.id]);
-  const orderNo=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  const [o]=await conn.query(
-   'INSERT INTO orders(session_id,order_number,slip_no,client_request_id,notes) VALUES(?,?,?,?,?)',
-   [session.id,orderNo,slip.slip_no,client_request_id,String(notes||'').slice(0,500)]
+  seenItemIds.add(menuItemId);
+  normalizedItems.push({menu_item_id:menuItemId,quantity});
+ }
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[table]]=await conn.query(
+   'SELECT id,table_name,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1',
+   [req.params.token]
   );
-  for(const item of items){
-   const m=menu.find(x=>x.id===Number(item.menu_item_id));const q=Math.max(1,Math.min(50,Number(item.quantity)||1));
-   await conn.query('INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)',[o.insertId,m.id,m.name,m.price,q,money(m.price*q)]);
+  if(!table){await conn.rollback();transaction=false;return res.status(404).json({error:'Invalid table QR'});}
+  const [[session]]=await conn.query(
+   'SELECT id,status FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',
+   [table.id,session_code]
+  );
+  if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'This customer session is closed'});}
+  if(session.status!=='ACTIVE'){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'This table session is not accepting orders'});
+  }
+  const config=await getCafeUpiConfig(conn,table.cafe_id);
+  if(method==='CASH'&&!config.cash_enabled){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Cash payments are disabled by the cafe'});
+  }
+  if(method==='UPI'&&(!config.upi_enabled||!validUpiVpa(config.upi_id)||(!config.qr_enabled&&!config.app_enabled))){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'UPI is not currently configured by the cafe'});
+  }
+  const ids=normalizedItems.map(item=>item.menu_item_id);
+  const [menu]=await conn.query(
+   `SELECT id,name,price FROM menu_items WHERE available=1 AND id IN (${ids.map(()=>'?').join(',')})`,
+   ids
+  );
+  if(menu.length!==ids.length){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'One or more cart items are no longer available'});
+  }
+  const snapshot=normalizedItems.map(item=>{
+   const product=menu.find(row=>Number(row.id)===item.menu_item_id);
+   const unitPrice=money(product.price);
+   return {
+    menu_item_id:item.menu_item_id,
+    item_name:String(product.name),
+    unit_price:unitPrice,
+    quantity:item.quantity,
+    line_total:money(unitPrice*item.quantity)
+   };
+  });
+  const amount=money(snapshot.reduce((sum,item)=>sum+item.line_total,0));
+  if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Order amount must be greater than zero'});}
+  const requestHash=crypto.createHash('sha256').update(JSON.stringify({method,items:snapshot})).digest('hex');
+  const [[existing]]=await conn.query(
+   'SELECT * FROM order_payment_requests WHERE client_request_id=? FOR UPDATE',
+   [client_request_id]
+  );
+  let request=existing;
+  let notification=null;
+  if(existing){
+   if(Number(existing.session_id)!==Number(session.id)||existing.client_token!==client_token||existing.request_hash!==requestHash){
+    await conn.rollback();transaction=false;return res.status(409).json({error:'This payment request ID was already used for a different cart'});
+   }
+  }else{
+   const reference=crypto.randomUUID();
+   const [created]=await conn.query(
+    `INSERT INTO order_payment_requests(cafe_id,session_id,client_token,client_request_id,request_hash,method,status,reference,amount,items,submitted_at)
+     VALUES(?,?,?,?,?,?,?, ?,?,?,IF(?='CASH',NOW(),NULL))`,
+    [table.cafe_id,session.id,client_token,client_request_id,requestHash,method,method==='CASH'?'SUBMITTED':'PENDING',reference,amount,JSON.stringify(snapshot),method]
+   );
+   [[request]]=await conn.query('SELECT * FROM order_payment_requests WHERE id=?',[created.insertId]);
+   if(method==='CASH'){
+    notification=await createStaffNotification(conn,{
+     cafeId:Number(table.cafe_id),
+     eventKey:`ORDER_PAYMENT:${created.insertId}`,
+     type:'ORDER_PAYMENT_REQUESTED',
+     sessionId:Number(session.id),
+     orderPaymentRequestId:Number(created.insertId),
+     payload:{
+      order_payment_request_id:Number(created.insertId),
+      session_id:Number(session.id),
+      table_name:table.table_name,
+      method,
+      payment_method:method,
+      status:'SUBMITTED',
+      amount,
+      total:amount,
+      items:snapshot,
+      requested_at:new Date().toISOString()
+     }
+    });
+   }
+  }
+  let upiLink=null,upiQr=null;
+  if(request.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(request.status)){
+   const uri=createUpiLink(request.reference,request.amount,table.table_name,config);
+   if(config.app_enabled)upiLink=uri;
+   if(config.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:360,margin:2,errorCorrectionLevel:'H'});
+  }
+  await conn.commit();transaction=false;
+  publishStaffNotification(notification);
+  res.status(existing?200:201).json({
+   id:Number(request.id),
+   method:request.method,
+   status:request.status,
+   amount:Number(request.amount),
+   reference:request.reference,
+   customer_reference:request.customer_reference,
+   items:typeof request.items==='string'?JSON.parse(request.items):request.items,
+   order_id:request.order_id?Number(request.order_id):null,
+   rejection_reason:request.rejection_reason,
+   upi_id:request.method==='UPI'?config.upi_id:null,
+   payee_name:request.method==='UPI'?config.payee_name:null,
+   upi_link:upiLink,
+   upi_qr:upiQr,
+   automatic_verification:false
+  });
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment request rollback failed:',rollbackError)}}
+  console.error('Order payment request failed:',error);
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'This order payment request was already submitted'});
+  res.status(500).json({error:'Could not start payment for this order'});
+ }finally{conn.release();}
+});
+app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaymentProof,async(req,res)=>{
+ const requestId=Number(req.params.id);
+ const sessionCode=String(req.body?.session_code||'');
+ const clientToken=String(req.body?.client_token||'');
+ const customerReference=String(req.body?.customer_reference||'').trim();
+ if(!req.file&&!customerReference){
+  return res.status(400).json({error:'Enter the UPI transaction reference'});
+ }
+ if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(sessionCode)||!/^[0-9a-f-]{36}$/i.test(clientToken)||customerReference.length>255){
+  if(req.file){try{await fs.promises.unlink(req.file.path)}catch(error){if(error.code!=='ENOENT')console.error('Invalid order payment proof cleanup failed:',error)}}
+  return res.status(400).json({error:'A valid customer session, device and UPI reference are required'});
+ }
+ if(customerReference&&!validUpiReference(customerReference)){
+  if(req.file){try{await fs.promises.unlink(req.file.path)}catch(error){if(error.code!=='ENOENT')console.error('Invalid order payment proof cleanup failed:',error)}}
+  return res.status(400).json({error:'Enter a valid UPI transaction reference'});
+ }
+ const conn=await pool.getConnection();
+ let transaction=false,fileSaved=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[request]]=await conn.query(
+   `SELECT p.*,s.status session_status,t.table_name
+    FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=s.table_id
+    WHERE p.id=? AND s.session_code=? AND p.client_token=? FOR UPDATE`,
+   [requestId,sessionCode,clientToken]
+  );
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
+  if(request.method!=='UPI'){await conn.rollback();transaction=false;return res.status(409).json({error:'This payment request is not UPI'});}
+  if(request.status==='SUBMITTED'){
+   if(customerReference&&request.customer_reference!==customerReference){
+    await conn.rollback();transaction=false;return res.status(409).json({error:'This payment has already been submitted for verification'});
+   }
+   await conn.commit();transaction=false;
+   return res.json({ok:true,status:request.status,duplicate:true});
+  }
+  if(request.status!=='PENDING'||request.session_status!=='ACTIVE'){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'This order payment cannot be submitted now'});
+  }
+  let proofId=null;
+  if(req.file){
+   const originalName=String(req.file.originalname||'payment-proof').replace(/[\\/]/g,'_').slice(0,255);
+   const [proof]=await conn.query(
+    'INSERT INTO payment_proofs(order_payment_request_id,stored_name,original_name,mime_type,file_size) VALUES(?,?,?,?,?)',
+    [request.id,req.file.filename,originalName,req.file.mimetype,req.file.size]
+   );
+   proofId=Number(proof.insertId);
   }
   await conn.query(
-   `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type)
-    VALUES(?,'ORDER_PLACED',NULL,'NEW','CUSTOMER')`,
-   [o.insertId]
+   "UPDATE order_payment_requests SET customer_reference=?,status='SUBMITTED',submitted_at=NOW() WHERE id=?",
+   [customerReference||null,request.id]
   );
-  const [tot] = await conn.query(
-   `SELECT COALESCE(SUM(oi.line_total), 0) AS subtotal
-    FROM orders o
-    JOIN order_items oi ON oi.order_id = o.id
-    WHERE o.session_id = ?
-    AND o.status <> 'CANCELLED'`,
-   [session.id]
-  );
-  await conn.query('UPDATE bills SET subtotal=?,grand_total=? WHERE session_id=?',[tot[0].subtotal,tot[0].subtotal,session.id]);
-  const [[table]]=await conn.query(
-   'SELECT t.table_name,t.cafe_id FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=?',
-   [session.id]
-  );
-  const [orderItems]=await conn.query(
-   'SELECT item_name,quantity,unit_price,line_total FROM order_items WHERE order_id=? ORDER BY id',
-   [o.insertId]
-  );
+  const items=parseOrderPaymentItems(request.items);
   const notification=await createStaffNotification(conn,{
-   cafeId:Number(table.cafe_id),
-   eventKey:`ORDER:${o.insertId}`,
-   type:'NEW_ORDER',
-   orderId:o.insertId,
-   sessionId:session.id,
+   cafeId:Number(request.cafe_id),
+   eventKey:`ORDER_PAYMENT:${request.id}`,
+   type:'ORDER_PAYMENT_REQUESTED',
+   sessionId:Number(request.session_id),
+   orderPaymentRequestId:Number(request.id),
    payload:{
-    order_id:Number(o.insertId),
-    session_id:Number(session.id),
-    table_name:table.table_name,
-    slip_no:Number(slip.slip_no),
-    status:'NEW',
-    total:money(orderItems.reduce((sum,item)=>sum+Number(item.line_total),0)),
-    items:orderItems.map(item=>({
-     item_name:item.item_name,
-     quantity:Number(item.quantity),
-     unit_price:Number(item.unit_price),
-     line_total:Number(item.line_total)
-    }))
+    order_payment_request_id:Number(request.id),
+    session_id:Number(request.session_id),
+    table_name:request.table_name,
+    method:'UPI',
+    payment_method:'UPI',
+    status:'SUBMITTED',
+    amount:Number(request.amount),
+    total:Number(request.amount),
+    customer_reference:customerReference||null,
+    proof_id:proofId,
+    items,
+    requested_at:new Date().toISOString()
    }
   });
-  await conn.commit();
-  publishOrderEvent('order:created',session.id,{order_id:o.insertId,session_id:session.id,slip_no:slip.slip_no,status:'NEW'});
+  await conn.commit();transaction=false;fileSaved=Boolean(req.file);
   publishStaffNotification(notification);
-  res.status(201).json({order_id:o.insertId,order_number:orderNo,slip_no:slip.slip_no,total:tot[0].subtotal});
- }catch(e){await conn.rollback();res.status(400).json({error:e.message||'Could not place order'});}finally{conn.release();}
+  res.json({ok:true,status:'SUBMITTED',message:'Payment sent for cafe verification. A screenshot or reference is not automatic confirmation.'});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment submission rollback failed:',rollbackError)}}
+  console.error('Order payment submission failed:',error);
+  res.status(500).json({error:'Could not submit this order payment'});
+ }finally{
+  if(req.file&&!fileSaved){try{await fs.promises.unlink(req.file.path)}catch(error){if(error.code!=='ENOENT')console.error('Order payment proof cleanup failed:',error)}}
+  conn.release();
+ }
 });
 app.get('/api/customer/session/:code',async(req,res)=>{
  const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,t.table_name,t.cafe_id,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,b.paid_at,
@@ -1155,7 +1683,31 @@ app.get('/api/customer/session/:code',async(req,res)=>{
   if(upiConfig.app_enabled)upiLink=uri;
   if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
  }
+ const [orderPaymentRows]=clientToken?await pool.query(
+  `SELECT id,method,status,reference,customer_reference,amount,items,order_id,rejection_reason,created_at
+   FROM order_payment_requests WHERE session_id=? AND client_token=? ORDER BY id DESC LIMIT 10`,
+  [s[0].id,clientToken]
+ ): [[]];
+ const orderPayments=[];
+ for(const payment of orderPaymentRows){
+  let orderUpiLink=null,orderUpiQr=null;
+  if(payment.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(payment.status)&&upiConfigured){
+   const uri=createUpiLink(payment.reference,payment.amount,s[0].table_name,upiConfig);
+   if(upiConfig.app_enabled)orderUpiLink=uri;
+   if(upiConfig.qr_enabled)orderUpiQr=await QRCode.toDataURL(uri,{width:360,margin:2,errorCorrectionLevel:'H'});
+  }
+  orderPayments.push({
+   ...payment,
+   id:Number(payment.id),
+   amount:Number(payment.amount),
+   order_id:payment.order_id?Number(payment.order_id):null,
+   items:parseOrderPaymentItems(payment.items),
+   upi_link:orderUpiLink,
+   upi_qr:orderUpiQr
+  });
+ }
  res.json({session:s[0],orders,client_ordered:registered.length>0,progress_milestones:orderProgressMilestones,upi_link:upiLink,upi_qr:upiQr,
+  order_payment_requests:orderPayments,
   upi_enabled:upiConfig.upi_enabled,upi_configured:upiConfigured,upi_payee_name:upiConfig.payee_name,upi_qr_enabled:upiConfig.qr_enabled,
   upi_app_enabled:upiConfig.app_enabled,upi_dynamic_amount:upiConfig.dynamic_amount,cash_enabled:upiConfig.cash_enabled});
 });
@@ -1508,9 +2060,11 @@ app.get('/api/admin/payment-proofs/:id',...khataStaff,async(req,res)=>{
  try{
   const [[proof]]=await pool.query(
    `SELECT pp.stored_name,pp.mime_type FROM payment_proofs pp
-    JOIN payment_requests pr ON pr.id=pp.payment_request_id
-    JOIN bills b ON b.session_id=pr.session_id WHERE pp.id=? AND b.cafe_id=?`,
-   [proofId,req.user.cafe_id]
+    LEFT JOIN payment_requests pr ON pr.id=pp.payment_request_id
+    LEFT JOIN bills b ON b.session_id=pr.session_id
+    LEFT JOIN order_payment_requests opr ON opr.id=pp.order_payment_request_id
+    WHERE pp.id=? AND (b.cafe_id=? OR opr.cafe_id=?)`,
+   [proofId,req.user.cafe_id,req.user.cafe_id]
   );
   if(!proof)return res.status(404).json({error:'Payment proof not found'});
   res.set('Cache-Control','private, no-store');
@@ -2035,6 +2589,120 @@ app.post('/api/admin/payments/:id/reject',...khataStaff,async(req,res)=>{
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment rejection rollback failed:',rollbackError)}}
   console.error('Payment rejection failed:',error);
   res.status(500).json({error:'Could not reject this payment'});
+ }finally{conn.release();}
+});
+
+app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
+ const requestId=Number(req.params.id);
+ if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[request]]=await conn.query(
+   `SELECT p.*,s.status session_status,t.table_name
+    FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=s.table_id
+    WHERE p.id=? AND p.cafe_id=? FOR UPDATE`,
+   [requestId,req.user.cafe_id]
+  );
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
+  if(request.status==='VERIFIED'&&request.order_id){
+   await conn.commit();transaction=false;
+   return res.json({ok:true,duplicate:true,order_id:Number(request.order_id)});
+  }
+  if(request.status!=='SUBMITTED'||request.session_status!=='ACTIVE'){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Only a pending order payment for an active session can be verified'});
+  }
+  const amount=money(request.amount);
+  if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Cannot verify a zero-value order payment'});}
+  const order=await createVerifiedOrder(conn,request,request,req.user.id);
+  await conn.query(
+   'INSERT INTO session_ordering_clients(session_id,client_token) VALUES(?,?) ON DUPLICATE KEY UPDATE id=id',
+   [request.session_id,request.client_token]
+  );
+  await conn.query(
+   `INSERT INTO payments(cafe_id,session_id,payment_type,idempotency_key,external_reference,method,amount,reference,order_payment_request_id,order_id,verified_by,verified_at)
+    VALUES(?,?,'ORDER',?,?,?,?,?,?,?,?,NOW())`,
+   [
+    request.cafe_id,request.session_id,request.client_request_id,request.customer_reference,
+    request.method,amount,request.reference,request.id,order.orderId,req.user.id
+   ]
+  );
+  await conn.query(
+   `UPDATE bills SET amount_due=GREATEST(grand_total-(paid_amount+?),0),
+    payment_status=CASE WHEN paid_amount+?>=grand_total THEN 'PAID'
+     WHEN paid_amount+?>0 THEN 'PARTIAL' ELSE 'UNPAID' END,
+    payment_method=?,paid_at=IF(paid_amount+?>=grand_total,NOW(),paid_at),
+    paid_amount=paid_amount+?
+    WHERE session_id=? AND cafe_id=?`,
+   [amount,amount,amount,request.method,amount,amount,request.session_id,request.cafe_id]
+  );
+  await conn.query(
+   `UPDATE order_payment_requests SET status='VERIFIED',order_id=?,verified_by=?,verified_at=NOW(),rejection_reason=NULL
+    WHERE id=? AND status='SUBMITTED'`,
+   [order.orderId,req.user.id,request.id]
+  );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(request.cafe_id),
+   orderPaymentRequestId:Number(request.id),
+   types:['ORDER_PAYMENT_REQUESTED']
+  });
+  await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
+  publishStaffNotification(order.notification);
+  publishOrderEvent('order:created',request.session_id,{
+   order_id:order.orderId,
+   session_id:Number(request.session_id),
+   slip_no:order.slipNo,
+   status:'NEW'
+  });
+  io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
+   order_payment_request_id:Number(request.id),
+   order_id:order.orderId,
+   session_id:Number(request.session_id),
+   method:request.method,
+   amount
+  });
+  res.json({ok:true,verified_amount:amount,order_id:order.orderId,order_number:order.orderNumber});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment verification rollback failed:',rollbackError)}}
+  console.error('Order payment verification failed:',error);
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'This payment request has already created an order'});
+  res.status(500).json({error:'Could not verify this order payment'});
+ }finally{conn.release();}
+});
+
+app.post('/api/admin/order-payments/:id/reject',...admin,async(req,res)=>{
+ const requestId=Number(req.params.id);
+ if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
+ const reason=String(req.body?.reason||'').trim().slice(0,255)||null;
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[request]]=await conn.query(
+   `SELECT id,cafe_id FROM order_payment_requests
+    WHERE id=? AND cafe_id=? AND status='SUBMITTED' FOR UPDATE`,
+   [requestId,req.user.cafe_id]
+  );
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Pending order payment request not found'});}
+  await conn.query(
+   "UPDATE order_payment_requests SET status='REJECTED',rejection_reason=? WHERE id=?",
+   [reason,request.id]
+  );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(request.cafe_id),
+   orderPaymentRequestId:Number(request.id),
+   types:['ORDER_PAYMENT_REQUESTED']
+  });
+  await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
+  res.json({ok:true});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment rejection rollback failed:',rollbackError)}}
+  console.error('Order payment rejection failed:',error);
+  res.status(500).json({error:'Could not reject this order payment'});
  }finally{conn.release();}
 });
 

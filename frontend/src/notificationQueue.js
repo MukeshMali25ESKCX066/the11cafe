@@ -2,9 +2,16 @@ const notificationPriority = {
   SESSION_END_REQUESTED: 0,
   UPI_PAYMENT_REQUESTED: 1,
   CASH_PAYMENT_REQUESTED: 1,
+  ORDER_PAYMENT_REQUESTED: 1,
   BILL_REQUESTED: 1,
   NEW_ORDER: 2,
 };
+
+export function requiresAction(notification) {
+  return !notification?.resolved_at
+    && ["NEW_ORDER", "UPI_PAYMENT_REQUESTED", "CASH_PAYMENT_REQUESTED", "ORDER_PAYMENT_REQUESTED"]
+      .includes(notification?.notification_type);
+}
 
 export function sortPendingNotifications(notifications) {
   return notifications

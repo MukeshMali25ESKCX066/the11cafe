@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeNotifications, sortPendingNotifications } from "./notificationQueue.js";
+import { mergeNotifications, requiresAction, sortPendingNotifications } from "./notificationQueue.js";
 
 const notification = (id, type, created_at = "2026-01-01T10:00:00Z", extra = {}) => ({
   id,
@@ -29,6 +29,14 @@ test("resolved alerts do not appear in the pending queue", () => {
   ]);
 
   assert.deepEqual(queue.map((row) => row.id), [2]);
+});
+
+test("order and payment requests stay actionable until resolved", () => {
+  for (const type of ["NEW_ORDER", "UPI_PAYMENT_REQUESTED", "CASH_PAYMENT_REQUESTED", "ORDER_PAYMENT_REQUESTED"]) {
+    assert.equal(requiresAction(notification(1, type)), true);
+    assert.equal(requiresAction(notification(1, type, undefined, { resolved_at: "2026-01-01T10:01:00Z" })), false);
+  }
+  assert.equal(requiresAction(notification(1, "BILL_REQUESTED")), false);
 });
 
 test("duplicate socket events merge by notification ID without duplicating alerts", () => {

@@ -44,6 +44,40 @@ CREATE TABLE IF NOT EXISTS user_security_events (
  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS auth_login_limits (
+ limit_scope ENUM('PASSWORD','TWO_FACTOR') NOT NULL,
+ identity_hash CHAR(64) NOT NULL,
+ failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ lock_level TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ locked_until DATETIME NULL,
+ updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ PRIMARY KEY(limit_scope,identity_hash),
+ INDEX idx_auth_login_limits_locked_until(locked_until)
+);
+
+CREATE TABLE IF NOT EXISTS auth_ip_rate_limits (
+ ip_hash CHAR(64) PRIMARY KEY,
+ request_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+ window_started_at DATETIME NOT NULL,
+ window_ends_at DATETIME NOT NULL,
+ updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ INDEX idx_auth_ip_rate_limits_window_end(window_ends_at)
+);
+
+CREATE TABLE IF NOT EXISTS auth_attempt_audit (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ user_id INT NULL,
+ account_hash CHAR(64) NULL,
+ auth_method ENUM('PASSWORD','TWO_FACTOR','RECOVERY') NOT NULL,
+ outcome ENUM('FAILED','LOCKED','SUCCESS','PENDING') NOT NULL,
+ failure_reason VARCHAR(64) NULL,
+ ip_address VARCHAR(45) NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ INDEX idx_auth_attempt_audit_user_created(user_id,created_at),
+ INDEX idx_auth_attempt_audit_ip_created(ip_address,created_at),
+ FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS user_sessions (
  id CHAR(36) PRIMARY KEY,
  user_id INT NOT NULL,
@@ -65,6 +99,7 @@ CREATE TABLE IF NOT EXISTS user_login_activity (
  user_id INT NOT NULL,
  auth_method ENUM('PASSWORD','TWO_FACTOR') NOT NULL,
  status ENUM('SUCCESS','FAILED','PENDING','EXPIRED') NOT NULL,
+ failure_reason VARCHAR(64) NULL,
  device_name VARCHAR(80) NOT NULL,
  browser VARCHAR(80) NOT NULL,
  ip_address VARCHAR(45) NULL,
@@ -213,6 +248,35 @@ CREATE TABLE IF NOT EXISTS order_items (
  FOREIGN KEY (menu_item_id) REFERENCES menu_items(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS order_payment_requests (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ cafe_id INT NOT NULL,
+ session_id BIGINT NOT NULL,
+ client_token CHAR(36) NOT NULL,
+ client_request_id CHAR(36) NOT NULL,
+ request_hash CHAR(64) NOT NULL,
+ method ENUM('CASH','UPI') NOT NULL,
+ status ENUM('PENDING','SUBMITTED','VERIFYING','VERIFIED','REJECTED','FAILED') NOT NULL DEFAULT 'PENDING',
+ reference CHAR(36) NOT NULL UNIQUE,
+ customer_reference VARCHAR(255) NULL,
+ amount DECIMAL(10,2) NOT NULL,
+ items JSON NOT NULL,
+ order_id BIGINT NULL UNIQUE,
+ requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ submitted_at DATETIME NULL,
+ verified_by INT NULL,
+ verified_at DATETIME NULL,
+ rejection_reason VARCHAR(255) NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_order_payment_request_client_request(client_request_id),
+ INDEX idx_order_payment_requests_cafe_status(cafe_id,status,created_at),
+ INDEX idx_order_payment_requests_session_client(session_id,client_token,created_at),
+ FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ FOREIGN KEY (session_id) REFERENCES customer_sessions(id) ON DELETE CASCADE,
+ FOREIGN KEY (verified_by) REFERENCES users(id),
+ FOREIGN KEY (order_id) REFERENCES orders(id)
+);
+
 CREATE TABLE IF NOT EXISTS bills (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  cafe_id INT NOT NULL DEFAULT 1,
@@ -255,10 +319,11 @@ CREATE TABLE IF NOT EXISTS staff_notifications (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
  cafe_id INT NOT NULL,
  event_key VARCHAR(191) NOT NULL,
- notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','SESSION_END_REQUESTED') NOT NULL,
+ notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','ORDER_PAYMENT_REQUESTED','SESSION_END_REQUESTED','LOGIN_SECURITY_ALERT') NOT NULL,
  order_id BIGINT NULL,
  session_id BIGINT NULL,
  payment_request_id BIGINT NULL,
+ order_payment_request_id BIGINT NULL,
  payload JSON NOT NULL,
  read_at DATETIME NULL,
  resolved_at DATETIME NULL,
@@ -271,7 +336,8 @@ CREATE TABLE IF NOT EXISTS staff_notifications (
  FOREIGN KEY (cafe_id) REFERENCES cafes(id),
  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL,
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id) ON DELETE SET NULL,
- FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE SET NULL
+ FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE SET NULL,
+ FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS payments (
@@ -280,12 +346,14 @@ CREATE TABLE IF NOT EXISTS payments (
  payment_request_id BIGINT NULL UNIQUE,
  session_id BIGINT NULL,
  customer_id BIGINT NULL,
- payment_type ENUM('SESSION','KHATA') NOT NULL DEFAULT 'SESSION',
+ payment_type ENUM('SESSION','KHATA','ORDER') NOT NULL DEFAULT 'SESSION',
  idempotency_key CHAR(36) NULL,
  external_reference VARCHAR(255) NULL,
  method ENUM('CASH','UPI','CARD','OTHER') NOT NULL,
  amount DECIMAL(10,2) NOT NULL,
  reference CHAR(36) NOT NULL,
+ order_payment_request_id BIGINT NULL UNIQUE,
+ order_id BIGINT NULL,
  verified_by INT NOT NULL,
  verified_at DATETIME NOT NULL,
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -293,6 +361,8 @@ CREATE TABLE IF NOT EXISTS payments (
  CONSTRAINT fk_payments_cafe FOREIGN KEY (cafe_id) REFERENCES cafes(id),
  CONSTRAINT fk_payments_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
  FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id),
+ FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id),
+ FOREIGN KEY (order_id) REFERENCES orders(id),
  FOREIGN KEY (session_id) REFERENCES customer_sessions(id),
  FOREIGN KEY (verified_by) REFERENCES users(id)
 );
@@ -323,14 +393,17 @@ CREATE TABLE IF NOT EXISTS customer_ledger (
 
 CREATE TABLE IF NOT EXISTS payment_proofs (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
- payment_request_id BIGINT NOT NULL,
+ payment_request_id BIGINT NULL,
+ order_payment_request_id BIGINT NULL,
  stored_name VARCHAR(80) NOT NULL UNIQUE,
  original_name VARCHAR(255) NOT NULL,
  mime_type VARCHAR(80) NOT NULL,
  file_size INT NOT NULL,
  uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
  INDEX idx_payment_proofs_request(payment_request_id,uploaded_at),
- FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE
+ INDEX idx_payment_proofs_order_request(order_payment_request_id,uploaded_at),
+ FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+ FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS cafe_settings (

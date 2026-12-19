@@ -1,24 +1,29 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {io} from 'socket.io-client';
-import {mergeNotifications,sortPendingNotifications} from './notificationQueue.js';
+import {mergeNotifications,requiresAction,sortPendingNotifications} from './notificationQueue.js';
 import './notifications.css';
 
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const socketUrl=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:window.location.origin;
+const orderSoundUrl=`${import.meta.env.BASE_URL}sounds/order-notification.mp3`;
+const paymentSoundUrl=`${import.meta.env.BASE_URL}sounds/payment-notification.mp3`;
 const money=value=>'₹'+Number(value||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const typeLabel={
  NEW_ORDER:'New order',
  BILL_REQUESTED:'Final bill requested',
  UPI_PAYMENT_REQUESTED:'UPI payment request',
  CASH_PAYMENT_REQUESTED:'Cash payment pending',
- SESSION_END_REQUESTED:'Session ready to close'
+ ORDER_PAYMENT_REQUESTED:'Order payment verification',
+ SESSION_END_REQUESTED:'Session ready to close',
+ LOGIN_SECURITY_ALERT:'Login security alert'
 };
 const soundGroups={
  NEW_ORDER:'order',
  BILL_REQUESTED:'payment',
  UPI_PAYMENT_REQUESTED:'payment',
  CASH_PAYMENT_REQUESTED:'payment',
+ ORDER_PAYMENT_REQUESTED:'payment',
  SESSION_END_REQUESTED:'session'
 };
 const defaultSoundSettings={order:true,payment:true,session:true};
@@ -58,10 +63,13 @@ function playTone(context,group){
 }
 function notificationSummary(notification){
  const payload=notification.payload||{};
+ if(notification.notification_type==='LOGIN_SECURITY_ALERT'){
+  return `${payload.account_email||payload.account_name||'Staff account'} · ${payload.lockout_minutes||0}-minute lockout`;
+ }
  return `${payload.table_name||'Cafe'} · ${money(payload.grand_total??payload.total)}`;
 }
 
-export default function NotificationCenter({api,userId}){
+export default function NotificationCenter({api,userId,role}){
  const navigate=useNavigate();
  const[notifications,setNotifications]=useState([]);
  const[menuOpen,setMenuOpen]=useState(false);
@@ -81,11 +89,22 @@ export default function NotificationCenter({api,userId}){
  const[customerName,setCustomerName]=useState('');
  const[customerMobile,setCustomerMobile]=useState('');
  const[receivedAmount,setReceivedAmount]=useState('0');
+ const[proofUrl,setProofUrl]=useState('');
  const[soundSettings,setSoundSettings]=useState(()=>readSoundSettings(userId));
+ const[soundUnlocked,setSoundUnlocked]=useState(false);
  const audioContext=useRef(null);
+ const orderAudio=useRef(null);
+ const paymentAudio=useRef(null);
+ const soundUnlockedRef=useRef(false);
+ const soundUnlockPromise=useRef(null);
  const soundSettingsRef=useRef(soundSettings);
  const seenIds=useRef(new Set());
  const activeIdRef=useRef(activeId);
+
+ function shouldPersist(notification){
+  return requiresAction(notification)
+   &&(notification.notification_type!=='ORDER_PAYMENT_REQUESTED'||role==='ADMIN');
+ }
 
  soundSettingsRef.current=soundSettings;
  activeIdRef.current=activeId;
@@ -97,6 +116,26 @@ export default function NotificationCenter({api,userId}){
    console.error('Notification sound preferences could not be saved:',storageError);
   }
  },[soundSettings,userId]);
+
+ useEffect(()=>{
+  const orderPlayer=new Audio(orderSoundUrl);
+  const paymentPlayer=new Audio(paymentSoundUrl);
+  orderPlayer.preload='auto';
+  paymentPlayer.preload='auto';
+  orderAudio.current=orderPlayer;
+  paymentAudio.current=paymentPlayer;
+  const unlock=()=>{unlockAudio()};
+  document.addEventListener('pointerdown',unlock,true);
+  document.addEventListener('keydown',unlock,true);
+  return()=>{
+   document.removeEventListener('pointerdown',unlock,true);
+   document.removeEventListener('keydown',unlock,true);
+   orderPlayer.pause();
+   paymentPlayer.pause();
+   orderAudio.current=null;
+   paymentAudio.current=null;
+  };
+ },[]);
 
  useEffect(()=>{
   let active=true;
@@ -156,6 +195,7 @@ export default function NotificationCenter({api,userId}){
    const resolved={...update,resolved_at:update.resolved_at||new Date().toISOString(),next_reminder_at:null};
    setNotifications(current=>mergeNotifications(current,[resolved]));
    if(Number(activeIdRef.current)===Number(update.id)){
+    stopNotificationSounds();
     setActiveId(null);setModalOpen(false);
    }
   });
@@ -164,9 +204,16 @@ export default function NotificationCenter({api,userId}){
  },[]);
 
  useEffect(()=>{
+  const active=notifications.find(notification=>Number(notification.id)===Number(activeId));
+  const actionRequired=sortPendingNotifications(notifications).find(shouldPersist);
+  if(actionRequired&&(!active||!shouldPersist(active))){
+   setActiveId(Number(actionRequired.id));
+   setModalOpen(true);
+   markRead(actionRequired);
+   return;
+  }
   if(modalOpen||activeId!==null)return;
-  const next=sortPendingNotifications(notifications)
-   .find(notification=>!dismissedIds.has(Number(notification.id)));
+  const next=sortPendingNotifications(notifications).find(notification=>!dismissedIds.has(Number(notification.id)));
   if(!next)return;
   setActiveId(Number(next.id));
   setModalOpen(true);
@@ -191,15 +238,22 @@ export default function NotificationCenter({api,userId}){
  const payload=selected?.payload||{};
  const notificationType=selected?.notification_type;
  const pending=sortPendingNotifications(notifications);
+ const activeAction=notifications.find(notification=>Number(notification.id)===Number(activeId));
+ const alertNotification=shouldPersist(activeAction)?activeAction:pending.find(shouldPersist);
+ const alertGroup=alertNotification?.notification_type==='NEW_ORDER'?'order':alertNotification?'payment':null;
  const pendingCount=pending.length;
  const unreadCount=notifications.filter(row=>!row.read_at&&!row.resolved_at).length;
  const orderCount=pending.filter(row=>row.notification_type==='NEW_ORDER').length;
- const paymentCount=pending.filter(row=>['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED'].includes(row.notification_type)).length;
+ const paymentCount=pending.filter(row=>['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','ORDER_PAYMENT_REQUESTED'].includes(row.notification_type)).length;
  const sessionCount=pending.filter(row=>row.notification_type==='SESSION_END_REQUESTED').length;
+ const securityCount=pending.filter(row=>row.notification_type==='LOGIN_SECURITY_ALERT').length;
+ const isSecurityAlert=notificationType==='LOGIN_SECURITY_ALERT';
  const slips=payload.slips||[];
  const orderItems=payload.items||[];
  const isPaymentNotification=['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED'].includes(notificationType);
  const isPaymentRequest=['UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED'].includes(notificationType);
+ const isOrderPaymentRequest=notificationType==='ORDER_PAYMENT_REQUESTED';
+ const isAdmin=role==='ADMIN';
  const billTotal=Number(payload.grand_total||0);
  const paidAmount=Number(receivedAmount||0);
  const dueAmount=Math.max(0,Math.round((billTotal-paidAmount)*100)/100);
@@ -209,9 +263,111 @@ export default function NotificationCenter({api,userId}){
    ||(billTotal===0&&Number(payload.paid_amount||0)===0&&Number(payload.amount_due||0)===0)
   );
 
+ useEffect(()=>{
+  if(!alertNotification||!alertGroup||!soundUnlocked||!soundSettings[alertGroup])return undefined;
+  const player=alertGroup==='order'?orderAudio.current:paymentAudio.current;
+  if(!player)return undefined;
+  let stopped=false;
+  const play=()=>{
+   if(stopped)return;
+   player.pause();
+   player.currentTime=0;
+   const playback=player.play();
+   if(playback)playback.catch(playError=>{
+    if(playError.name==='NotAllowedError'){
+     soundUnlockedRef.current=false;
+     setSoundUnlocked(false);
+    }else{
+     console.error('Notification sound playback failed:',playError);
+     setError('Notification sound could not be played.');
+    }
+   });
+  };
+  play();
+  const timer=window.setInterval(play,8000);
+  return()=>{
+   stopped=true;
+   window.clearInterval(timer);
+   orderAudio.current?.pause();
+   paymentAudio.current?.pause();
+   if(orderAudio.current)orderAudio.current.currentTime=0;
+   if(paymentAudio.current)paymentAudio.currentTime=0;
+  };
+ },[alertNotification?.id,alertGroup,soundUnlocked,soundSettings.order,soundSettings.payment]);
+
+ useEffect(()=>{
+  const proofId=isOrderPaymentRequest?Number(payload.proof_id):0;
+  if(!proofId){setProofUrl('');return undefined}
+  let active=true;
+  let objectUrl='';
+  async function loadProof(){
+   try{
+    const token=localStorage.getItem('token');
+    const response=await fetch(`${apiBaseUrl}/admin/payment-proofs/${proofId}`,{
+     headers:token?{Authorization:`Bearer ${token}`}:{}
+    });
+    if(!response.ok)throw new Error(`Could not load payment proof (${response.status})`);
+    const blob=await response.blob();
+    objectUrl=URL.createObjectURL(blob);
+    if(active)setProofUrl(objectUrl);
+   }catch(proofError){
+    if(active)setError(proofError.message);
+   }
+  }
+  loadProof();
+  return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl)};
+ },[activeId,isOrderPaymentRequest,payload.proof_id]);
+
+ async function unlockAudio(){
+  if(soundUnlockedRef.current)return;
+  if(soundUnlockPromise.current)return soundUnlockPromise.current;
+  if(!orderAudio.current||!paymentAudio.current)return;
+  const players=[orderAudio.current,paymentAudio.current];
+  const attempts=players.map(async player=>{
+   player.muted=true;
+   try{
+    const playback=player.play();
+    if(playback)await playback;
+    player.pause();
+    player.currentTime=0;
+    player.muted=false;
+    return true;
+   }catch(playError){
+    player.muted=false;
+    if(playError.name!=='NotAllowedError')console.error('Notification sound could not be unlocked:',playError);
+    return false;
+   }
+  });
+  soundUnlockPromise.current=Promise.all(attempts).then(results=>{
+   if(results.every(Boolean)){
+    soundUnlockedRef.current=true;
+    setSoundUnlocked(true);
+   }
+  }).finally(()=>{soundUnlockPromise.current=null});
+  return soundUnlockPromise.current;
+ }
+
+ function playNotificationSound(group){
+  if(!soundUnlockedRef.current)return;
+  const player=group==='order'?orderAudio.current:paymentAudio.current;
+  if(!player)return;
+  player.pause();
+  player.currentTime=0;
+  const playback=player.play();
+  if(playback)playback.catch(playError=>{
+   if(playError.name==='NotAllowedError'){
+    soundUnlockedRef.current=false;
+    setSoundUnlocked(false);
+   }else{
+    console.error('Notification sound playback failed:',playError);
+    setError('Notification sound could not be played.');
+   }
+  });
+ }
+
  function announce(notification){
   const group=soundGroups[notification.notification_type]||'order';
-  if(soundSettingsRef.current[group]&&audioContext.current?.state==='running'){
+  if(group==='session'&&soundSettingsRef.current.session&&audioContext.current?.state==='running'){
    playTone(audioContext.current,group);
   }
   if('Notification'in window&&window.Notification.permission==='granted'){
@@ -234,6 +390,7 @@ export default function NotificationCenter({api,userId}){
    try{await audioContext.current.resume();}
    catch(audioError){console.error('Notification audio could not be resumed:',audioError);setError('Alert sounds could not be resumed.');}
   }
+  await unlockAudio();
   if('Notification'in window&&window.Notification.permission==='default'){
    try{await window.Notification.requestPermission();}
    catch(permissionError){console.error('Browser notification permission request failed:',permissionError);}
@@ -248,7 +405,16 @@ export default function NotificationCenter({api,userId}){
   }catch(readError){setError(readError.message);}
  }
 
+ function stopNotificationSounds(){
+  [orderAudio.current,paymentAudio.current].forEach(player=>{
+   if(!player)return;
+   player.pause();
+   player.currentTime=0;
+  });
+ }
+
  function finishNotification(notification){
+  stopNotificationSounds();
   const resolvedAt=new Date().toISOString();
   setNotifications(current=>current.map(row=>Number(row.id)===Number(notification.id)
    ?{...row,resolved_at:resolvedAt,next_reminder_at:null}
@@ -264,9 +430,12 @@ export default function NotificationCenter({api,userId}){
   setReceivedAmount('0');
   setKhataSearch('');
   setCreatingCustomer(false);
+  setReason('');
  }
 
  function closePopup(){
+  const active=notifications.find(notification=>Number(notification.id)===Number(activeId));
+  if(shouldPersist(active))return;
   if(activeId!==null){
    setDismissedIds(current=>new Set([...current,Number(activeId)]));
   }
@@ -275,6 +444,8 @@ export default function NotificationCenter({api,userId}){
  }
 
  function openNotification(notification){
+  const active=notifications.find(row=>Number(row.id)===Number(activeId));
+  if(shouldPersist(active)&&Number(active.id)!==Number(notification.id))return;
   if(activeId!==null&&Number(activeId)!==Number(notification.id)){
    setDismissedIds(current=>new Set([...current,Number(activeId)]));
   }
@@ -309,6 +480,17 @@ export default function NotificationCenter({api,userId}){
   finally{setBusy(false);}
  }
 
+ async function acknowledgeSecurityAlert(){
+  if(!selected||!isSecurityAlert||role!=='ADMIN')return;
+  setBusy(true);setError('');
+  try{
+   await api(`/notifications/${selected.id}/acknowledge-security`,{method:'PATCH'});
+   finishNotification(selected);
+   await refreshNotifications();
+  }catch(actionError){setError(actionError.message);}
+  finally{setBusy(false);}
+ }
+
  async function verifyPayment(){
   if(!selected||!payload.payment_request_id)return;
   const method=notificationType==='CASH_PAYMENT_REQUESTED'?'CASH':'UPI';
@@ -318,6 +500,50 @@ export default function NotificationCenter({api,userId}){
   setBusy(true);setError('');
   try{
    await api(`/admin/payments/${payload.payment_request_id}/verify`,{method:'POST'});
+   finishNotification(selected);
+   await refreshNotifications();
+  }catch(actionError){setError(actionError.message);}
+  finally{setBusy(false);}
+ }
+
+ async function rejectPayment(){
+  if(!selected||!payload.payment_request_id||!isPaymentRequest)return;
+  if(!window.confirm(`Reject this ${notificationType==='CASH_PAYMENT_REQUESTED'?'cash':'UPI'} payment request for ${payload.table_name}?`))return;
+  setBusy(true);setError('');
+  try{
+   await api(`/admin/payments/${payload.payment_request_id}/reject`,{
+    method:'POST',
+    body:JSON.stringify({reason:reason.trim()})
+   });
+   finishNotification(selected);
+   await refreshNotifications();
+  }catch(actionError){setError(actionError.message);}
+  finally{setBusy(false);}
+ }
+
+ async function verifyOrderPayment(){
+  if(!selected||!payload.order_payment_request_id||!isAdmin)return;
+  const method=payload.method||payload.payment_method;
+  if(!window.confirm(method==='CASH'
+   ?`Confirm ₹${Number(payload.amount||payload.total).toFixed(2)} cash was physically received for ${payload.table_name}?`
+   :`Confirm you verified the actual UPI credit of ₹${Number(payload.amount||payload.total).toFixed(2)} for ${payload.table_name}?`))return;
+  setBusy(true);setError('');
+  try{
+   await api(`/admin/order-payments/${payload.order_payment_request_id}/verify`,{method:'POST'});
+   finishNotification(selected);
+   await refreshNotifications();
+  }catch(actionError){setError(actionError.message);}
+  finally{setBusy(false);}
+ }
+
+ async function rejectOrderPayment(){
+  if(!selected||!payload.order_payment_request_id||!isAdmin)return;
+  setBusy(true);setError('');
+  try{
+   await api(`/admin/order-payments/${payload.order_payment_request_id}/reject`,{
+    method:'POST',
+    body:JSON.stringify({reason:reason.trim()})
+   });
    finishNotification(selected);
    await refreshNotifications();
   }catch(actionError){setError(actionError.message);}
@@ -400,7 +626,9 @@ export default function NotificationCenter({api,userId}){
 
  function previewSound(group){
   enableAlerts().then(()=>{
-   if(audioContext.current?.state==='running')playTone(audioContext.current,group);
+   if(group==='session'){
+    if(audioContext.current?.state==='running')playTone(audioContext.current,group);
+   }else playNotificationSound(group);
   });
  }
 
@@ -428,7 +656,7 @@ export default function NotificationCenter({api,userId}){
    </button>
    {menuOpen&&<div className="notification-menu">
     <header>
-     <div><strong>Notifications · {pendingCount} pending</strong><small>{orderCount} orders · {paymentCount} payments · {sessionCount} sessions</small><small>{unreadCount} new · priority queue</small></div>
+     <div><strong>Notifications · {pendingCount} pending</strong><small>{orderCount} orders · {paymentCount} payments · {sessionCount} sessions · {securityCount} security</small><small>{unreadCount} new · priority queue</small></div>
      <button type="button" onClick={()=>setMenuOpen(false)} aria-label="Close notifications">×</button>
     </header>
     <div className="notification-menu-tools">
@@ -436,7 +664,7 @@ export default function NotificationCenter({api,userId}){
     </div>
     {settingsOpen&&<section className="notification-sound-settings" aria-label="Alert sound settings">
      <strong>Sound alerts · this device</strong>
-     {[['order','New order · double chime'],['payment','Payment · register chime'],['session','Session end · confirmation']].map(([group,label])=><div key={group}>
+     {[['order','New order · repeat alert'],['payment','Payment request · separate alert'],['session','Session end · confirmation']].map(([group,label])=><div key={group}>
       <label><input type="checkbox" checked={soundSettings[group]} onChange={()=>toggleSound(group)}/><span>{label}</span></label>
       <button type="button" onClick={()=>previewSound(group)}>Preview</button>
      </div>)}
@@ -458,17 +686,30 @@ export default function NotificationCenter({api,userId}){
     </button>):<p className="notification-empty">No notifications yet.</p>}
    </div>}
   </div>
-  {modalOpen&&selected&&<div className="notification-overlay" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)closePopup();}}>
-   <section className="notification-dialog" role="dialog" aria-modal="true" aria-labelledby="notification-title">
+  {modalOpen&&selected&&<div className={`notification-overlay${shouldPersist(selected)?' persistent':''}`} role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)closePopup();}}>
+   <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
     <header className="notification-dialog-header">
      <div><span className="notification-eyebrow">{typeLabel[notificationType]||'Cafe notification'} · {pendingCount} pending</span><small>{new Date(selected.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}{selected.reminder_count>0?` · Reminder ${selected.reminder_count}/3`:''}</small></div>
-     <button type="button" onClick={closePopup} aria-label="Close notification">×</button>
+     {!shouldPersist(selected)&&<button type="button" onClick={closePopup} aria-label="Close notification">×</button>}
     </header>
+    {shouldPersist(selected)&&<div className={`notification-persistent-banner ${notificationType==='NEW_ORDER'?'order':'payment'}`} role="alert" aria-live="assertive">
+     <span>{notificationType==='NEW_ORDER'?'Order needs an action':'Payment needs verification'}</span>
+     <small>{soundSettings[alertGroup]?'Alert repeats every 8 seconds until you act.':'Sound alerts are muted in settings.'}</small>
+     {!soundUnlocked&&<button type="button" onClick={()=>enableAlerts()}>Enable notification sound</button>}
+    </div>}
     <h1 id="notification-title">
-     {notificationType==='NEW_ORDER'?'New Order Received!':notificationType==='SESSION_END_REQUESTED'?'Session Ready to Close':notificationType==='CASH_PAYMENT_REQUESTED'?'Cash Payment Pending':notificationType==='UPI_PAYMENT_REQUESTED'?'Verify UPI Payment':'Customer Requested Bill'}
+     {isSecurityAlert?'Repeated Login Attempts Detected':notificationType==='NEW_ORDER'?'New Order Received!':notificationType==='SESSION_END_REQUESTED'?'Session Ready to Close':notificationType==='CASH_PAYMENT_REQUESTED'?'Cash Payment Pending':notificationType==='UPI_PAYMENT_REQUESTED'?'Verify UPI Payment':isOrderPaymentRequest?'Order Payment Verification':'Customer Requested Bill'}
     </h1>
-    <p className="notification-table-label">Table <strong>{payload.table_name||'—'}</strong>{payload.slip_no?<> · Slip <strong>{String(payload.slip_no).padStart(2,'0')}</strong></>:<> · Active Session</>}</p>
-    {notificationType==='NEW_ORDER'?<div className="notification-details">
+    {!isSecurityAlert&&<p className="notification-table-label">Table <strong>{payload.table_name||'—'}</strong>{payload.slip_no?<> · Slip <strong>{String(payload.slip_no).padStart(2,'0')}</strong></>:payload.session_id?<> · Session <strong>{payload.session_id}</strong></>:<> · Active Session</>}</p>}
+    {isSecurityAlert?<div className="notification-details notification-security-details">
+     <h2>Account temporarily locked</h2>
+     <div><span>Account</span><strong>{payload.account_name||'Staff account'}{payload.account_email?` · ${payload.account_email}`:''}</strong></div>
+     <div><span>Authentication</span><strong>{payload.auth_method==='TWO_FACTOR'?'Authenticator / recovery code':'Password'}</strong></div>
+     <div><span>Failed attempts</span><strong>{payload.attempt_count||5}</strong></div>
+     <div><span>Lockout duration</span><strong>{payload.lockout_minutes||15} minutes</strong></div>
+     <div><span>Source IP</span><strong>{payload.ip_address||'Unavailable'}</strong></div>
+     <div><span>Attempted</span><strong>{payload.attempted_at?new Date(payload.attempted_at).toLocaleString('en-IN'):'—'}</strong></div>
+    </div>:notificationType==='NEW_ORDER'?<div className="notification-details">
      <h2>Order Details</h2>
      {orderItems.map((item,index)=><div className="notification-item" key={`${item.item_name}-${index}`}>
       <span><strong>{item.item_name}</strong><small>{item.quantity} × {money(item.unit_price)}</small></span><b>{money(item.line_total)}</b>
@@ -499,6 +740,7 @@ export default function NotificationCenter({api,userId}){
        <span><b>₹</b><input inputMode="decimal" type="number" min="0" max={billTotal} step="0.01" value={receivedAmount} onChange={event=>setReceivedAmount(event.target.value)}/></span>
       </label>
       <small>{dueAmount>0?`${money(dueAmount)} will remain due if transferred to Khata.`:'Full bill amount entered.'}</small>
+      <label className="notification-reason">Rejection reason <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Optional reason for customer"/></label>
      </div>}
      {khataOpen&&<div className="notification-khata-panel">
       <h3>Due Payment · Customer Khata</h3>
@@ -524,6 +766,18 @@ export default function NotificationCenter({api,userId}){
        {busy?'Please wait…':`Confirm ${money(dueAmount)} Due in Khata`}
       </button>
      </div>}
+    </div>:isOrderPaymentRequest?<div className="notification-details">
+     <h2>Payment Verification · Order Held</h2>
+     {(payload.items||[]).map((item,index)=><div className="notification-item" key={`${item.item_name}-${index}`}>
+      <span><strong>{item.item_name}</strong><small>{item.quantity} × {money(item.unit_price)}</small></span><b>{money(item.line_total)}</b>
+     </div>)}
+     <div className="notification-total"><span>Amount to verify</span><strong>{money(payload.amount??payload.total)}</strong></div>
+     <p className="notification-payment-method">Payment method: <strong>{payload.method||payload.payment_method}</strong></p>
+     {payload.customer_reference&&<p className="notification-payment-method">UPI transaction ID / UTR: <strong>{payload.customer_reference}</strong></p>}
+     {proofUrl?<a className="notification-proof-link" href={proofUrl} target="_blank" rel="noreferrer"><img src={proofUrl} alt="Customer payment proof"/><span>Open uploaded payment proof</span></a>:payload.proof_id?<p className="notification-payment-method">Loading uploaded payment proof…</p>:null}
+     <p className="notification-payment-warning">Customer-provided UTR and screenshot are only evidence. Verify the actual credit in the bank/UPI account before approval. The kitchen order is created only after you approve.</p>
+     <label className="notification-reason">Rejection reason <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Optional reason for customer"/></label>
+     {!isAdmin&&<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>}
     </div>:<div className="notification-details notification-session-details">
      <h2>Session Management</h2>
      <div><span>Status</span><strong>{billTotal===0?'No payment due':payload.payment_status==='PAID'?'Payment verified':'Added to Customer Khata'}</strong></div>
@@ -535,18 +789,24 @@ export default function NotificationCenter({api,userId}){
     {error&&<p className="notification-error" role="alert">{error}</p>}
     {selected.resolved_at&&<p className="notification-resolved">This notification has already been handled.</p>}
     <footer className="notification-actions">
-     {selected.resolved_at?<button className="notification-open-bill" type="button" onClick={closePopup}>Close</button>:notificationType==='NEW_ORDER'?<>
+     {selected.resolved_at?<button className="notification-open-bill" type="button" onClick={closePopup}>Close</button>:isSecurityAlert&&role==='ADMIN'?<>
+      <button className="notification-accept" type="button" disabled={busy} onClick={acknowledgeSecurityAlert}>{busy?'Please wait…':'Acknowledge Security Alert'}</button>
+     </>:isSecurityAlert?<p className="notification-payment-warning">Only a cafe admin can acknowledge this security alert.</p>:notificationType==='NEW_ORDER'?<>
       <button className="notification-reject" type="button" disabled={busy||!reason.trim()} onClick={()=>updateOrder('CANCELLED')}>Reject Order</button>
       <button className="notification-accept" type="button" disabled={busy} onClick={()=>updateOrder('ACCEPTED')}>{busy?'Please wait…':'Accept Order'}</button>
      </>:isPaymentNotification?<>
       {isPaymentRequest&&<button className="notification-accept" type="button" disabled={busy||Number(receivedAmount)!==billTotal} onClick={verifyPayment}>
        {busy?'Please wait…':notificationType==='CASH_PAYMENT_REQUESTED'?'Confirm Cash Received':'Verify UPI Payment'}
       </button>}
+       {isPaymentRequest&&<button className="notification-reject" type="button" disabled={busy} onClick={rejectPayment}>{busy?'Please wait…':'Reject Payment'}</button>}
       {payload.bill_id&&<button className="notification-khata-open" type="button" disabled={busy} onClick={()=>{setKhataOpen(open=>!open);setSelectedKhataCustomer(null);setKhataSearch('');setCreatingCustomer(false);setReceivedAmount('0');}}>
        {khataOpen?'Hide Khata':'Due Payment · Add to Khata'}
       </button>}
-      <button className="notification-open-bill" type="button" onClick={openBilling}>Open Bill & Verify</button>
-     </>:<>
+      {!isPaymentRequest&&<button className="notification-open-bill" type="button" onClick={openBilling}>Open Bill & Verify</button>}
+     </>:isOrderPaymentRequest&&!selected.resolved_at&&isAdmin?<>
+      <button className="notification-reject" type="button" disabled={busy} onClick={rejectOrderPayment}>{busy?'Please wait…':'Reject Payment'}</button>
+      <button className="notification-accept" type="button" disabled={busy} onClick={verifyOrderPayment}>{busy?'Please wait…':'Verify & Place Order'}</button>
+      </>:isOrderPaymentRequest?<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>:<>
       <button className="notification-accept" type="button" disabled={busy||!settlementAllowed} onClick={closeSession}>{busy?'Please wait…':'End Table Session'}</button>
      </>}
     </footer>

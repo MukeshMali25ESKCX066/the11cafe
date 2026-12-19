@@ -50,8 +50,15 @@ try {
     );
     if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
   };
+  await ensureColumn('user_login_activity', 'failure_reason', 'VARCHAR(64) NULL');
   await pool.query(
-    "ALTER TABLE staff_notifications MODIFY COLUMN notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','SESSION_END_REQUESTED') NOT NULL"
+    "ALTER TABLE staff_notifications MODIFY COLUMN notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','ORDER_PAYMENT_REQUESTED','SESSION_END_REQUESTED','LOGIN_SECURITY_ALERT') NOT NULL"
+  );
+  await ensureColumn('staff_notifications', 'order_payment_request_id', 'BIGINT NULL');
+  await ensureForeignKey(
+    'staff_notifications',
+    'fk_staff_notifications_order_payment_request',
+    'FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id) ON DELETE SET NULL'
   );
   await ensureColumn('staff_notifications', 'reminder_count', 'TINYINT UNSIGNED NOT NULL DEFAULT 0');
   await ensureColumn('staff_notifications', 'next_reminder_at', 'DATETIME NULL');
@@ -88,16 +95,26 @@ try {
   await ensureForeignKey('bills', 'fk_bills_customer', 'FOREIGN KEY (customer_id) REFERENCES customers(id)');
   await ensureColumn('payments', 'cafe_id', 'INT NOT NULL DEFAULT 1');
   await ensureColumn('payments', 'customer_id', 'BIGINT NULL');
-  await ensureColumn('payments', 'payment_type', "ENUM('SESSION','KHATA') NOT NULL DEFAULT 'SESSION'");
+  await ensureColumn('payments', 'payment_type', "ENUM('SESSION','KHATA','ORDER') NOT NULL DEFAULT 'SESSION'");
   await ensureColumn('payments', 'idempotency_key', 'CHAR(36) NULL');
   await ensureColumn('payments', 'external_reference', 'VARCHAR(255) NULL');
+  await ensureColumn('payments', 'order_payment_request_id', 'BIGINT NULL');
+  await ensureColumn('payments', 'order_id', 'BIGINT NULL');
+  await pool.query("ALTER TABLE payments MODIFY COLUMN payment_type ENUM('SESSION','KHATA','ORDER') NOT NULL DEFAULT 'SESSION'");
   await pool.query("ALTER TABLE payments MODIFY COLUMN payment_request_id BIGINT NULL");
   await pool.query("ALTER TABLE payments MODIFY COLUMN session_id BIGINT NULL");
   await pool.query("ALTER TABLE payments MODIFY COLUMN method ENUM('CASH','UPI','CARD','OTHER') NOT NULL");
   await ensureForeignKey('payments', 'fk_payments_cafe', 'FOREIGN KEY (cafe_id) REFERENCES cafes(id)');
   await ensureForeignKey('payments', 'fk_payments_customer', 'FOREIGN KEY (customer_id) REFERENCES customers(id)');
+  await ensureForeignKey('payments', 'fk_payments_order_payment_request', 'FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id)');
+  await ensureForeignKey('payments', 'fk_payments_order', 'FOREIGN KEY (order_id) REFERENCES orders(id)');
   await ensureIndex('bills', 'idx_bills_cafe_customer_status', 'INDEX idx_bills_cafe_customer_status(cafe_id,customer_id,payment_status)');
   await ensureIndex('payments', 'uq_payments_cafe_idempotency', 'UNIQUE KEY uq_payments_cafe_idempotency(cafe_id,idempotency_key)');
+  await ensureIndex('payments', 'uq_payments_order_payment_request', 'UNIQUE KEY uq_payments_order_payment_request(order_payment_request_id)');
+  await pool.query("ALTER TABLE payment_proofs MODIFY COLUMN payment_request_id BIGINT NULL");
+  await ensureColumn('payment_proofs', 'order_payment_request_id', 'BIGINT NULL');
+  await ensureIndex('payment_proofs', 'idx_payment_proofs_order_request', 'INDEX idx_payment_proofs_order_request(order_payment_request_id,uploaded_at)');
+  await ensureForeignKey('payment_proofs', 'fk_payment_proofs_order_request', 'FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id) ON DELETE CASCADE');
   await pool.query("ALTER TABLE payment_requests MODIFY COLUMN status ENUM('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','VERIFIED','REJECTED','DUE') NOT NULL DEFAULT 'AWAITING_METHOD'");
   const [[requestIdColumn]] = await pool.query(
     'SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',
