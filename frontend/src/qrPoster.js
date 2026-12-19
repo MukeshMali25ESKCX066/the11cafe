@@ -9,20 +9,6 @@ function loadImage(source, description) {
   });
 }
 
-function drawRoundedRect(context, x, y, width, height, radius) {
-  const right = x + width;
-  const bottom = y + height;
-  const curve = Math.min(radius, width / 2, height / 2);
-
-  context.beginPath();
-  context.moveTo(x + curve, y);
-  context.arcTo(right, y, right, bottom, curve);
-  context.arcTo(right, bottom, x, bottom, curve);
-  context.arcTo(x, bottom, x, y, curve);
-  context.arcTo(x, y, right, y, curve);
-  context.closePath();
-}
-
 export async function generateTablePoster(table, qrUrl) {
   const tableName = String(table?.table_name || table?.name || '').trim();
   if (!tableName) throw new Error('Table name is required to generate a poster.');
@@ -50,33 +36,9 @@ export async function generateTablePoster(table, qrUrl) {
 
   const width = canvas.width;
   const height = canvas.height;
-  const pillX = width * 0.22;
-  const pillY = height * 0.272;
-  const pillWidth = width * 0.56;
-  const pillHeight = height * 0.068;
-
-  const pillGradient = context.createLinearGradient(pillX, pillY, pillX + pillWidth, pillY);
-  pillGradient.addColorStop(0, '#003b0d');
-  pillGradient.addColorStop(0.5, '#064d16');
-  pillGradient.addColorStop(1, '#003a0c');
-  context.fillStyle = pillGradient;
-  drawRoundedRect(context, pillX, pillY, pillWidth, pillHeight, pillHeight / 2);
-  context.fill();
-
-  context.fillStyle = '#ffffff';
-  context.font = `700 ${Math.round(width * 0.078)}px Arial`;
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.fillText(tableName, width / 2, pillY + pillHeight / 2, pillWidth * 0.9);
-
-  const qrMaskX = width * 0.247;
-  const qrMaskY = height * 0.36;
-  context.fillStyle = '#ffffff';
-  context.fillRect(qrMaskX, qrMaskY, width * 0.506, height * 0.333);
-
-  const qrSize = width * 0.49;
+  const qrSize = width * 0.46;
   const qrX = (width - qrSize) / 2;
-  const qrY = height * 0.365;
+  const qrY = height * 0.393;
   context.drawImage(qrImage, qrX, qrY, qrSize, qrSize);
 
   const poster = await new Promise((resolve, reject) => {
