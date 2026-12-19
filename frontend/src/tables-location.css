@@ -1,15 +1,90 @@
-.floor-area-switch {
+.empty-floor-area {
+  grid-column: 1 / -1;
+  align-self: center;
+  margin: 0;
+  color: #71877d;
+  font-size: 12px;
+  text-align: center;
+}
+
+.combined-floor-plans {
+  display: grid;
+  gap: 11px;
+}
+
+.floor-area-section {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #e3ede7;
+  border-radius: 12px;
+  background: #fbfdfb;
+}
+
+.floor-area-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 1px 7px;
+}
+
+.floor-area-heading h3 {
+  margin: 0;
+  color: #174d3b;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.floor-area-heading span {
+  padding: 4px 8px;
+  border-radius: 14px;
+  background: #e4f4eb;
+  color: #166144;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.floor-area-section.outdoor .floor-area-heading span {
+  background: #e7f1f8;
+  color: #28678c;
+}
+
+.floor-area-section .floor-map {
+  min-height: 205px;
+  padding: 9px;
+  gap: 8px;
+}
+
+.floor-area-section .floor-counter {
+  min-height: 30px;
+  font-size: 9px;
+}
+
+.floor-area-section .floor-counter i {
+  display: none;
+}
+
+.floor-area-section .floor-tables {
+  gap: 8px;
+}
+
+.floor-area-section .floor-table {
+  min-height: 58px;
+}
+
+.table-status-filters {
   display: flex;
   flex: 0 0 auto;
+  align-items: center;
   gap: 4px;
   padding: 3px;
-  border: 1px solid #e7efeb;
+  border: 1px solid #e3ede7;
   border-radius: 22px;
   background: #f5faf7;
 }
 
-.floor-area-switch button {
-  padding: 7px 10px;
+.table-status-filters button {
+  padding: 7px 9px;
   border-radius: 18px;
   background: transparent;
   color: #426353;
@@ -18,18 +93,37 @@
   white-space: nowrap;
 }
 
-.floor-area-switch button.active {
+.table-status-filters button.active {
   background: #08764f;
   color: #fff;
 }
 
-.empty-floor-area {
-  grid-column: 1 / -1;
-  align-self: center;
-  margin: 0;
-  color: #71877d;
-  font-size: 12px;
-  text-align: center;
+.managed-table-live-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e3ede7;
+}
+
+.managed-table-live-meta span {
+  overflow: hidden;
+  color: #63796e;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.managed-table-live-meta b {
+  color: #15583e;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.managed-table-card {
+  cursor: pointer;
 }
 
 .table-create-form select {

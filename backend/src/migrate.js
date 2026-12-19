@@ -64,6 +64,23 @@ try {
   await ensureColumn('staff_notifications', 'next_reminder_at', 'DATETIME NULL');
   await ensureIndex('staff_notifications', 'idx_staff_notifications_reminders', 'INDEX idx_staff_notifications_reminders(resolved_at,next_reminder_at,reminder_count)');
   await ensureColumn('payment_requests', 'customer_reference', 'VARCHAR(255) NULL');
+  await ensureColumn('customer_sessions', 'final_bill_requested_at', 'DATETIME NULL');
+  await ensureColumn('customer_sessions', 'closure_source', "ENUM('AUTO','ADMIN','SUPER_ADMIN') NULL");
+  await ensureColumn('customer_sessions', 'closure_reason', 'VARCHAR(255) NULL');
+  await ensureColumn('customer_sessions', 'final_bill_snapshot', 'JSON NULL');
+  await pool.query(
+    "UPDATE customer_sessions SET final_bill_requested_at=started_at WHERE status='PAYMENT_REQUESTED' AND final_bill_requested_at IS NULL"
+  );
+  await ensureColumn('order_payment_requests', 'order_number', 'VARCHAR(40) NULL');
+  await ensureIndex('order_payment_requests', 'uq_order_payment_requests_order_number', 'UNIQUE KEY uq_order_payment_requests_order_number(order_number)');
+  await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_status', 'INDEX idx_order_payment_requests_cafe_status(cafe_id,status,created_at)');
+  await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_requested', 'INDEX idx_order_payment_requests_cafe_requested(cafe_id,requested_at,status)');
+  await pool.query(
+    "ALTER TABLE order_payment_requests MODIFY COLUMN status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED') NOT NULL DEFAULT 'PENDING'"
+  );
+  await pool.query(
+    "UPDATE order_payment_requests SET status='CASH_PENDING' WHERE method='CASH' AND status='SUBMITTED'"
+  );
   await pool.query(
     'UPDATE staff_notifications SET next_reminder_at=DATE_ADD(NOW(),INTERVAL 30 SECOND) WHERE resolved_at IS NULL AND next_reminder_at IS NULL AND reminder_count<3'
   );
@@ -111,6 +128,7 @@ try {
   await ensureIndex('bills', 'idx_bills_cafe_customer_status', 'INDEX idx_bills_cafe_customer_status(cafe_id,customer_id,payment_status)');
   await ensureIndex('payments', 'uq_payments_cafe_idempotency', 'UNIQUE KEY uq_payments_cafe_idempotency(cafe_id,idempotency_key)');
   await ensureIndex('payments', 'uq_payments_order_payment_request', 'UNIQUE KEY uq_payments_order_payment_request(order_payment_request_id)');
+  await ensureIndex('payments', 'idx_payments_cafe_verified', 'INDEX idx_payments_cafe_verified(cafe_id,verified_at,method)');
   await pool.query("ALTER TABLE payment_proofs MODIFY COLUMN payment_request_id BIGINT NULL");
   await ensureColumn('payment_proofs', 'order_payment_request_id', 'BIGINT NULL');
   await ensureIndex('payment_proofs', 'idx_payment_proofs_order_request', 'INDEX idx_payment_proofs_order_request(order_payment_request_id,uploaded_at)');
@@ -149,6 +167,10 @@ try {
     if (!Number(column.count)) {
       await pool.query(`ALTER TABLE orders ADD COLUMN \`${name}\` ${definition}`);
     }
+    await ensureIndex('orders', 'idx_orders_created_id', 'INDEX idx_orders_created_id(created_at,id)');
+    await ensureIndex('orders', 'idx_orders_status_created', 'INDEX idx_orders_status_created(status,created_at)');
+    await ensureColumn('order_items', 'category_name_snapshot', 'VARCHAR(100) NULL');
+    await ensureIndex('order_items', 'idx_order_items_order_menu', 'INDEX idx_order_items_order_menu(order_id,menu_item_id)');
   }
   const [orders] = await pool.query('SELECT id,session_id,slip_no FROM orders ORDER BY session_id,created_at,id');
   let currentSessionId = null;

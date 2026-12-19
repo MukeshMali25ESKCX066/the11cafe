@@ -2,9 +2,11 @@ import React,{useEffect,useRef,useState} from 'react';
 import{createRoot}from'react-dom/client';
 import{BrowserRouter,Routes,Route,Navigate,Link,NavLink,useLocation,useNavigate,useParams}from'react-router-dom';
 import{io}from'socket.io-client';
+import './brand-tokens.css';
 import'./style.css';
 import'./tables.css';
 import'./tables-location.css';
+import'./tables-theme.css';
 import'./menu.css';
 import'./cart.css';
 import'./customer.css';
@@ -14,8 +16,11 @@ import'./admin-pages.css';
 import Security from './Security.jsx';
 import PaymentSettings from './PaymentSettings.jsx';
 import BillingSessions from './BillingSessions.jsx';
+import TablesManagement from './TablesManagement.jsx';
+import OrderAnalytics from './OrderAnalytics.jsx';
 import CustomerManagement from './CustomerManagement.jsx';
 import NotificationCenter from './NotificationCenter.jsx';
+import TablesAnalytics from './TablesAnalytics.jsx';
 import {getCategoryFallbackImage} from '../homepage-source/src/data/menuCatalog.js';
 const MenuImporter=React.lazy(()=>import('./MenuImporter.jsx'));
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
@@ -23,17 +28,6 @@ const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
 const socketUrl=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:window.location.origin;
 const assetUrl=url=>url?.startsWith('/uploads/')&&apiOrigin?`${apiOrigin}${url}`:url;
 function readImageDimensions(file){return new Promise((resolve,reject)=>{const image=new Image(),url=URL.createObjectURL(file);image.onload=()=>{URL.revokeObjectURL(url);resolve({width:image.naturalWidth,height:image.naturalHeight})};image.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('The selected image could not be read.'))};image.src=url})}
-const googleReviewRedirectKey=sessionId=>`e11_google_review_${sessionId}`;
-function redirectToGoogleReview(sessionId,url){
- if(!url)return false;
- const key=googleReviewRedirectKey(sessionId);
- if(sessionStorage.getItem(key))return false;
- const reviewWindow=window.open(url,'_blank');
- if(!reviewWindow)return false;
- reviewWindow.opener=null;
- sessionStorage.setItem(key,'1');
- return true;
-}
 const api=async(path,opts={})=>{const token=localStorage.getItem('token'),headers={...(opts.headers||{})};if(!(opts.body instanceof FormData))headers['Content-Type']='application/json';if(token)headers.Authorization='Bearer '+token;const r=await fetch(apiBaseUrl+path,{...opts,headers});let d;try{d=await r.json()}catch{throw Error(`Invalid server response (${r.status})`)}if(!r.ok){const error=Error(d.error||'Request failed');Object.assign(error,d);throw error}return d};
 function useAuth(){const [user,setUser]=useState(()=>JSON.parse(localStorage.getItem('user')||'null'));return{user,setUser,logout:()=>{localStorage.removeItem('token');localStorage.removeItem('user');setUser(null)}}}
 function Protected({auth,children}){return auth.user?children:<Navigate to="/login" replace/>}
@@ -88,15 +82,16 @@ function Login({auth}){
 }
 function Shell({auth,children}){
  const location=useLocation();
- const showGenericHeader=!['/dashboard','/tables','/menu','/orders','/history','/users','/settings','/security','/billing','/customers'].some(path=>location.pathname.startsWith(path));
+ const showGenericHeader=!['/dashboard','/tables','/menu','/orders','/history','/users','/settings','/security','/billing','/customers','/order-history','/daily-reports','/analytics','/session-history'].some(path=>location.pathname.startsWith(path));
  async function logout(){
   try{await api('/auth/logout',{method:'POST'})}
   catch(error){console.error('Server-side logout failed:',error)}
   finally{auth.logout()}
  }
- return <div className="shell"><aside><div className="brand"><img src="/logo.png"/><b>The Elevene 11 Cafe</b></div><nav className="sidebar-nav">
-  <NavLink to="/dashboard">▦ <span>Overview</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Orders & Kitchen</span></NavLink><NavLink to="/billing">₹ <span>Live Billing</span></NavLink><NavLink to="/customers">♙ <span>Customer Khata</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink><NavLink to="/security">⌑ <span>Security</span></NavLink>{auth.user?.role==='ADMIN'&&<><NavLink to="/settings">₹ <span>Payment Settings</span></NavLink><NavLink to="/users">♙ <span>User Accounts</span></NavLink></>}
- </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}{children}</section><NotificationCenter api={api} userId={auth.user?.id} role={auth.user?.role}/></div>
+ const isTablesPage=location.pathname==='/tables';
+ return <div className={`shell${isTablesPage?' tables-shell':''}`}><aside><div className="brand"><img src="/logo.png"/><b>The Elevene 11 Cafe</b></div><nav className="sidebar-nav">
+  <NavLink to="/dashboard">▦ <span>Dashboard</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Live Orders</span></NavLink><NavLink to="/order-history">▣ <span>Order History</span></NavLink><NavLink to="/daily-reports">▤ <span>Daily Reports</span></NavLink><NavLink to="/analytics">◫ <span>Analytics</span></NavLink><NavLink to="/billing">₹ <span>Live Billing</span></NavLink><NavLink to="/session-history">◷ <span>Session History</span></NavLink><NavLink to="/customers">♙ <span>Customer Khata</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink><NavLink to="/security">⌑ <span>Security</span></NavLink>{auth.user?.role==='ADMIN'&&<><NavLink to="/settings">₹ <span>Payment Settings</span></NavLink><NavLink to="/users">♙ <span>User Accounts</span></NavLink></>}
+ </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}{children}{isTablesPage&&<TablesAnalytics api={api}/>}</section><NotificationCenter api={api} userId={auth.user?.id} role={auth.user?.role}/></div>
 }
 function Dashboard({auth}){const[d,S]=useState(null),[tables,T]=useState([]),[error,E]=useState('');useEffect(()=>{Promise.all([api('/reports/summary'),api('/tables'),api('/orders')]).then(([summary,rows,orders])=>{if(summary.total_tables==null)summary.total_tables=rows.length;if(summary.pending_orders==null)summary.pending_orders=new Set(orders.orders.filter(x=>['NEW','ACCEPTED','PREPARING'].includes(x.status)).map(x=>x.id)).size;S(summary);T(rows)}).catch(e=>E(e.message))},[]);const money=n=>'₹'+Number(n||0).toLocaleString('en-IN');const hour=new Date().getHours();const greeting=hour<12?'Morning':hour<17?'Afternoon':'Evening';const firstName=auth.user?.name?.replace(/^Cafe\s+/i,'')||'Admin';const now=new Date();const dateKey=date=>{const y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${y}-${m}-${day}`};const salesByDate=new Map((d?.weekly_sales||[]).map(x=>[typeof x.day==='string'?x.day.slice(0,10):new Date(x.day).toISOString().slice(0,10),Number(x.revenue)]));const sales=Array.from({length:7},(_,i)=>{const day=new Date(now);day.setHours(0,0,0,0);day.setDate(day.getDate()-6+i);return{label:day.toLocaleDateString('en-IN',{weekday:'short'}),value:salesByDate.get(dateKey(day))||0}});const maxSales=Math.max(1000,...sales.map(x=>x.value));const axisMax=Math.ceil(maxSales/1000)*1000;const points=sales.map((x,i)=>({x:44+i*84,y:175-(x.value/axisMax)*145}));const line=points.map((p,i)=>`${i?'L':'M'}${p.x},${p.y}`).join(' ');const area=`${line} L${points[points.length-1].x},180 L${points[0].x},180 Z`;const methods=['UPI','CARD','CASH','OTHER'];const colors={UPI:'#079669',CARD:'#2589e8',CASH:'#ffb500',OTHER:'#ad38dc'};const amounts=Object.fromEntries((d?.payments||[]).map(x=>[x.method,Number(x.amount)]));const totalPayments=methods.reduce((sum,key)=>sum+(amounts[key]||0),0);let stop=0;const gradient=methods.map(key=>{const start=stop;stop+=totalPayments?(amounts[key]||0)/totalPayments*100:0;return `${colors[key]} ${start}% ${stop}%`}).join(', ');return <><div className="overview-heading"><div><h1>Good {greeting}, {firstName} <span>👋</span></h1><p>Here's what's happening in your cafe today.</p></div><div className="overview-date"><span>▣</span>{now.toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}<span>⌄</span></div></div>{error&&<div className="error overview-error">Dashboard data could not be loaded: {error}</div>}<div className="overview-stats"><article className="overview-stat"><span className="stat-icon mint">▣</span><div><small>Today's Revenue</small><strong>{d?money(d.revenue):'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon yellow">▱</span><div><small>Today's Orders</small><strong>{d?.total_orders??'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon blue">▰</span><div><small>Active Tables</small><strong>{d?`${String(d.active_tables).padStart(2,'0')} / ${String(d.total_tables).padStart(2,'0')}`:'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon coral">♨</span><div><small>Pending Orders</small><strong>{d?.pending_orders??'—'}</strong></div></article></div><div className="overview-middle"><section className="overview-panel sales-panel"><div className="section-heading"><h3>Sales Overview</h3><span className="period-label">Last 7 Days</span></div><div className="sales-chart"><svg viewBox="0 0 580 220" role="img" aria-label="Sales over the last seven days"><defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0d9c68" stopOpacity=".25"/><stop offset="100%" stopColor="#0d9c68" stopOpacity=".02"/></linearGradient></defs>{[0,1,2,3,4].map(i=>{const y=25+i*37.5;return <g key={i}><line x1="42" x2="566" y1={y} y2={y} className="chart-grid"/><text x="34" y={y+4} textAnchor="end" className="chart-label">{money(axisMax*(4-i)/4)}</text></g>})}<path d={area} fill="url(#salesFill)"/><path d={line} className="sales-line"/>{points.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="5" className="sales-point"/>)}{sales.map((item,i)=><text key={item.label} x={points[i].x} y="207" textAnchor="middle" className="chart-day">{item.label}</text>)}</svg></div></section><div className="overview-side"><section className="overview-panel quick-panel"><h3>Quick Actions</h3><div className="quick-actions"><Link to="/tables"><b>⊕</b><span>Add Table</span></Link><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><Link to="/tables"><b>▦</b><span>Generate QR</span></Link></div></section><section className="overview-panel live-panel"><div className="section-heading"><h3>Live Table Status</h3><Link to="/tables">View all ›</Link></div>{tables.length?<div className="live-tables">{tables.slice(0,6).map(t=>{const status=t.session_status==='PAYMENT_REQUESTED'?'Billing':t.session_id?'Occupied':'Available';return <div className={`live-table ${status.toLowerCase()}`} key={t.id}><b>{t.table_name}</b><span>{status}</span><i/></div>})}</div>:<p className="empty-overview">No tables to show yet.</p>}</section></div></div><div className="overview-bottom"><section className="overview-panel items-panel"><div className="section-heading"><h3>Most Ordered Items</h3><Link to="/menu">View menu ›</Link></div>{d?.top_items?.length?<div className="popular-items">{d.top_items.map(item=>{const max=d.top_items[0].quantity||1;return <div className="popular-item" key={item.name}><span className="item-mark">☕</span><b>{item.name}</b><span className="item-bar"><i style={{width:`${Math.max(4,Number(item.quantity)/max*100)}%`}}/></span><strong>{item.quantity}</strong></div>})}</div>:<p className="empty-overview">Orders will appear here as items are sold.</p>}</section><section className="overview-panel payments-panel"><div className="section-heading"><h3>Payment Overview</h3><span className="period-label">Today</span></div><div className="payment-content"><div className="payment-donut" style={{background:totalPayments?`conic-gradient(${gradient})`:undefined}}><div><small>Total</small><b>{money(totalPayments)}</b></div></div><div className="payment-legend">{methods.map(key=>{const amount=amounts[key]||0;const percent=totalPayments?Math.round(amount/totalPayments*100):0;return <div key={key}><i style={{background:colors[key]}}/><b>{key==='UPI'?'UPI':key[0]+key.slice(1).toLowerCase()}</b><span>{percent}%</span><strong>{money(amount)}</strong></div>})}</div></div></section></div></>}
 function Tables(){const[rows,setRows]=useState([]),[name,setName]=useState(''),[area,setArea]=useState('INDOOR'),[floorArea,setFloorArea]=useState('INDOOR'),[qr,setQr]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[view,setView]=useState('floor'),[selectedId,setSelectedId]=useState(null),[showAdd,setShowAdd]=useState(false),[loading,setLoading]=useState(true);async function load(){try{const data=await api('/tables');setRows(data);setSelectedId(current=>data.some(table=>table.id===current)?current:data[0]?.id??null);setError('')}catch(e){setError(e.message)}finally{setLoading(false)}}useEffect(()=>{load();const timer=setInterval(load,10000);return()=>clearInterval(timer)},[]);const selected=rows.find(table=>table.id===selectedId)||null;const statusOf=table=>table.session_status==='PAYMENT_REQUESTED'?'Billing':table.session_id?'Occupied':'Available';const statusClass=table=>statusOf(table).toLowerCase();const filtered=rows.filter(table=>table.table_name.toLowerCase().includes(search.trim().toLowerCase()));const counts={total:rows.length,occupied:rows.filter(table=>statusOf(table)==='Occupied').length,available:rows.filter(table=>statusOf(table)==='Available').length,billing:rows.filter(table=>statusOf(table)==='Billing').length};const money=value=>'₹'+Number(value||0).toLocaleString('en-IN');async function add(event){event.preventDefault();setError('');setMessage('');try{await api('/tables',{method:'POST',body:JSON.stringify({table_name:name.trim(),area})});setFloorArea(area);setArea('INDOOR');setName('');setShowAdd(false);setMessage('Table added.');await load()}catch(e){setError(e.message)}}async function showQr(id){setError('');setMessage('');try{const table=rows.find(item=>item.id===id);if(!table)throw Error('Table not found.');const code=await api(`/tables/${id}/qr`);const image=await createTableQrImage(code.url);setSelectedId(id);setQr({...code,id,image});await generateTablePoster(table,image);setMessage(`${table.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadPoster(){if(!selected||!qr?.image||qr.id!==selected.id)return setError('Generate this table QR first.');setError('');try{await generateTablePoster(selected,qr.image);setMessage(`${selected.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadQr(){if(!selected)return setError('Select a table first.');setError('');try{const image=qr?.id===selected.id?qr.image:createTableQrImage((await api(`/tables/${selected.id}/qr`)).url);const qrImage=await image;const link=document.createElement('a');link.href=qrImage;link.download=`${selected.table_name.replace(/\s+/g,'-').toLowerCase()}-qr.png`;link.click()}catch(e){setError(e.message)}}async function printQr(){if(!selected)return setError('Select a table first.');setError('');try{const code=await api(`/tables/${selected.id}/qr`);const image=qr?.id===selected.id?qr.image:await createTableQrImage(code.url);setQr({...code,id:selected.id,image});window.setTimeout(()=>window.print(),250)}catch(e){setError(e.message)}}async function checkout(table){if(Number(table.grand_total)===0){setError('');try{await api(`/admin/sessions/${table.session_id}/close`,{method:'POST'});setMessage(`Zero-balance session for ${table.table_name} ended.`);await load()}catch(e){setError(e.message)}return}const method=prompt('Payment method: CASH, UPI, CARD or OTHER','CASH');if(!method)return;const amount=prompt('Amount received (₹)',String(table.grand_total||0));if(amount===null)return;setError('');try{await api(`/sessions/${table.session_id}/pay-and-close`,{method:'POST',body:JSON.stringify({payment_method:method.toUpperCase(),paid_amount:Number(amount)})});setMessage(`Payment recorded and ${table.table_name} session ended.`);await load()}catch(e){setError(e.message)}}const elapsed=selected?.session_started_at?`${Math.max(1,Math.floor((Date.now()-new Date(selected.session_started_at).getTime())/60000))} min`:'—';return <div className="tables-page"><div className="tables-page-heading"><div><h1>Tables & QR Management</h1><p>Manage tables, sessions and QR codes efficiently.</p></div><div className="tables-date"><span>▣</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div><div className="table-summary"><article className="table-stat total"><span>▤</span><div><strong>{counts.total}</strong><small>Total Tables</small></div></article><article className="table-stat occupied"><span>▤</span><div><strong>{counts.occupied}</strong><small>Occupied</small></div></article><article className="table-stat available"><span>▤</span><div><strong>{counts.available}</strong><small>Available</small></div></article><article className="table-stat billing"><span>▣</span><div><strong>{counts.billing}</strong><small>Billing</small></div></article><div className="tables-brand-banner"><div><b>The Elevene 11 Cafe</b><span>Eat Good · Feel Good</span></div><img src="/logo.png" alt="The Elevene 11 Cafe logo"/></div></div><div className="tables-toolbar"><div className="table-view-switch"><button className={view==='floor'?'active':''} onClick={()=>setView('floor')}>▦ Floor Plan View</button><button className={view==='grid'?'active':''} onClick={()=>setView('grid')}>▤ Grid View</button></div><label className="table-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search table... (e.g. T01)"/></label><button className="primary add-table-button" onClick={()=>setShowAdd(value=>!value)}>＋ Add Table</button><button className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button><button className="toolbar-button" onClick={printQr}>▣ Print QR</button></div>{showAdd&&<form className="table-create-form" onSubmit={add}><label>New table name<input autoFocus maxLength={60} placeholder="e.g. Table 07" value={name} onChange={event=>setName(event.target.value)} required/></label><label>Location<select value={area} onChange={event=>setArea(event.target.value)}><option value="INDOOR">Indoor</option><option value="OUTDOOR">Outdoor</option></select></label><button className="primary">Save Table</button><button type="button" onClick={()=>{setShowAdd(false);setName('');setArea('INDOOR')}}>Cancel</button></form>}{error&&<p className="error tables-message">{error}</p>}{message&&<p className="notice tables-message">{message}</p>}<div className={`tables-layout ${view==='floor'?'floor-layout':'grid-layout'}`}>{view==='floor'&&<section className="floor-plan-panel"><div className="tables-panel-heading"><div><h2>Floor Plan View</h2><small>{floorArea==='INDOOR'?'Indoor':'Outdoor'} Section - {filtered.filter(table=>(table.area||'INDOOR')===floorArea).length} tables</small></div><div className="floor-area-switch"><button type="button" className={floorArea==='INDOOR'?'active':''} onClick={()=>setFloorArea('INDOOR')}>Indoor ({filtered.filter(table=>(table.area||'INDOOR')==='INDOOR').length})</button><button type="button" className={floorArea==='OUTDOOR'?'active':''} onClick={()=>setFloorArea('OUTDOOR')}>Outdoor ({filtered.filter(table=>table.area==='OUTDOOR').length})</button></div></div><div className="floor-map"><div className="floor-counter"><span>THE ELEVEN 11 CAFE</span><i>☕　☕　☕</i></div><div className="floor-tables">{filtered.filter(table=>(table.area||'INDOOR')===floorArea).length?filtered.filter(table=>(table.area||'INDOOR')===floorArea).map(table=><button key={table.id} className={`floor-table ${statusClass(table)} ${selectedId===table.id?'selected':''}`} onClick={()=>setSelectedId(table.id)}><span>▤</span><b>{table.table_name}</b><small>{statusOf(table)}</small></button>):<p className="empty-floor-area">No {floorArea==='INDOOR'?'indoor':'outdoor'} tables yet.</p>}</div><div className="floor-entry">↧　ENTRY</div><div className="floor-legend"><span><i className="available-dot"/>Available</span><span><i className="occupied-dot"/>Occupied</span><span><i className="billing-dot"/>Billing</span></div></div></section>}<section className={`all-tables-panel ${view==='grid'?'expanded':''}`}><div className="tables-panel-heading"><div><h2>All Tables ({filtered.length})</h2><small>{search?`Search results for “${search}”`:'Select a table to view its session and QR.'}</small></div><button className="text-action" onClick={()=>setSearch('')}>View All ›</button></div>{loading?<p className="empty-tables">Loading tables…</p>:filtered.length?<div className="managed-table-grid">{filtered.map(table=>{const status=statusOf(table);return <article className={`managed-table-card ${statusClass(table)} ${selectedId===table.id?'selected':''}`} key={table.id}><div className="managed-table-top"><div className={`table-thumb ${statusClass(table)}`}><span>▤</span><small>TABLE QR</small></div><div className="managed-table-info"><div className="managed-table-name"><b>{table.table_name}</b><span className={`table-status ${statusClass(table)}`}><i/> {status}</span></div><strong>{money(table.grand_total)}</strong><small>{table.area==='OUTDOOR'?'Outdoor':'Indoor'} - {table.session_id?status==='Billing'?'Payment pending':'Session active':'Ready for customers'}</small></div></div><div className="managed-table-actions"><button className="primary" onClick={()=>setSelectedId(table.id)}>◉ View Details</button><button className="qr-action" aria-label={`Generate or view ${table.table_name} QR poster`} onClick={()=>showQr(table.id)}>▦</button></div></article>})}</div>:<p className="empty-tables">{search?'No matching tables.':'No tables created yet. Add a table to generate its QR code.'}</p>}</section><aside className="active-session-panel">{selected?<><div className="active-session-heading"><b>{selected.session_id?'Active Session':'Table Details'}</b><span>⌄</span></div><div className={`session-table-illustration ${statusClass(selected)}`}><span>▤</span></div><h2>{selected.table_name}</h2><span className={`table-status ${statusClass(selected)}`}><i/> {statusOf(selected)}</span>{selected.session_id?<div className="session-details"><div><i>◷</i><span>Started at<small>{selected.session_started_at?new Date(selected.session_started_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'—'}</small></span></div><div><i>◷</i><span>Duration<small>{elapsed}</small></span></div><div><i>▤</i><span>Total amount<small>{money(selected.grand_total)}</small></span></div></div>:<p className="session-ready">Ready for customers. Scan this table's QR to start a session.</p>}<button className="primary session-qr-button" onClick={()=>showQr(selected.id)}>▦ Generate / View QR Poster</button>{selected.session_id&&<button className="close-session-button" onClick={()=>checkout(selected)}>✓ Close Session</button>}</>:<div className="empty-session"><span>▤</span><h2>No table selected</h2><p>Add a table or choose one from the floor plan.</p></div>}</aside></div><div className="tables-bottom-row"><section className="table-quick-panel"><h2>⚡ Quick Actions</h2><div className="table-quick-actions"><button onClick={()=>setShowAdd(true)}><b>⊕</b><span>Add Table</span></button><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><button onClick={()=>selected?showQr(selected.id):setError('Create or select a table first.')}><b>▦</b><span>Generate QR</span></button></div></section><section className="table-qr-promo"><div><b>Scan. Order. Enjoy!</b><span>The Elevene 11 Cafe</span><small>Each table has a unique QR code for ordering.</small></div><img src="/logo.png" alt="Cafe logo"/></section></div>{qr&&<div className="modal qr-modal" role="dialog" aria-modal="true" aria-label="Table QR code"><div className="modal-card"><button className="close" onClick={()=>setQr(null)} aria-label="Close QR dialog">✕</button><h3>{selected?.table_name||'Table'} QR Code</h3><p>Scan to open the menu for this table.</p><img className="qr" src={qr.image} alt={`QR code for ${selected?.table_name||'table'}`}/><p className="qr-url">{qr.url}</p><div className="qr-modal-actions"><button className="primary" onClick={downloadPoster}>Download Poster</button><button className="secondary" onClick={downloadQr}>Download QR Code</button></div></div></div>}</div>}
@@ -346,13 +341,18 @@ function CustomerProductImage({item}){
   else setUnavailable(true);
  }}/>;
 }
-function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,eligible}){
+function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
  const[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const request=data.payment_request;
  const[upiReference,setUpiReference]=useState(request?.customer_reference||'');
  const bill=data.bill||{};
+ const amountDue=Number(bill.amount_due??bill.grand_total??0);
+ const pendingOrders=Number(data.session.pending_orders||0);
+ const pendingOrderPayments=Number(data.session.pending_order_payments||0);
+ const waitingForOrders=pendingOrders>0||pendingOrderPayments>0;
  const isPaid=bill.payment_status==='PAID'||request?.status==='VERIFIED';
- const isKhataDue=['DUE','PARTIAL'].includes(bill.payment_status)||request?.status==='DUE';
+ const isKhataDue=request?.status==='DUE'||bill.payment_status==='DUE'
+  ||(bill.payment_status==='PARTIAL'&&Number(bill.customer_id)>0);
  const billStatus=isPaid?'PAID':bill.payment_status==='PARTIAL'?'PARTIAL':isKhataDue?'DUE':'UNPAID';
  const paymentMethod=request?.method||bill.payment_method||'Not selected';
  const paymentState=isPaid?'Payment verified':isKhataDue?`${billStatus} · recorded in Customer Khata`:request?.status==='PROOF_UPLOADED'?'Proof uploaded · awaiting verification':request?.status==='REQUESTED'?'Awaiting cafe verification':'Payment pending';
@@ -370,7 +370,6 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,el
    await api(`/customer/session/${data.session.code}/payment-request`,{
     method:'POST',body:JSON.stringify({client_token:clientToken,method})
    });
-   if(method==='CASH'&&eligible)redirectToGoogleReview(data.session.id,reviewUrl);
    setMessage(method==='CASH'?'Cash selected. Please pay at the counter.':'UPI payment instructions are ready.');
    await onRefresh();
   }catch(requestError){setError(requestError.message)}
@@ -385,7 +384,6 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,el
   setBusy(true);setError('');setMessage('');
   try{
    await api(`/bills/${request.id}/payment-proof`,{method:'POST',body:form});
-   if(eligible)redirectToGoogleReview(data.session.id,reviewUrl);
    setMessage('Proof uploaded for review. The cafe must verify the payment in its bank or UPI app.');
    await onRefresh();
   }catch(requestError){setError(requestError.message)}
@@ -441,33 +439,33 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,el
     <div><span>Discount</span><b>− {money(bill.discount)}</b></div>
     <div><span>Tax / GST</span><b>{money(bill.tax_amount)}</b></div>
     <div className="grand"><span>GRAND TOTAL</span><b>{money(bill.grand_total)}</b></div>
-    {(isKhataDue||isPaid)&&Number(bill.paid_amount)>0&&<div><span>Amount received</span><b>{money(bill.paid_amount)}</b></div>}
-    {isKhataDue&&<div className="customer-invoice-due"><span>Outstanding in Customer Khata</span><b>{money(bill.amount_due)}</b></div>}
+    {Number(bill.paid_amount)>0&&<div><span>Amount received</span><b>{money(bill.paid_amount)}</b></div>}
+    {(isKhataDue||!isPaid)&&<div className="customer-invoice-due"><span>{isKhataDue?'Outstanding in Customer Khata':'Amount due'}</span><b>{money(amountDue)}</b></div>}
    </div>
    <div className="customer-invoice-payment"><span>Payment mode: <b>{paymentMethod}</b></span><span>Payment: <b>{paymentState}</b></span></div>
    <footer className="customer-invoice-footer"><b>Thank You!</b><p>Thank you for dining with us. We hope to see you again.</p><p>Computer-generated bill. Please retain this invoice for your records.</p>
-    {isPaid&&reviewUrl&&<a className="customer-invoice-review" href={reviewUrl} target="_blank" rel="noopener noreferrer" onClick={()=>{if(eligible&&data.session.id)sessionStorage.setItem(googleReviewRedirectKey(data.session.id),'1')}}>★ Write a Google Review</a>}
    </footer>
   </article>
-  {choosePayment?(
+  {waitingForOrders&&<div className="customer-payment-waiting" role="status"><h2>Final bill is being prepared</h2><p>{pendingOrders?`${pendingOrders} order(s) still need to be served or cancelled. `:''}{pendingOrderPayments?`${pendingOrderPayments} order payment request(s) are awaiting review. `:''}You can pay the remaining balance once all orders are complete.</p></div>}
+  {!waitingForOrders&&choosePayment?(
    <div className="customer-payment-choice">
-    <div><h2>Select payment method</h2><p>Payment is confirmed by the cafe staff; screenshots do not count as verification.</p></div>
+    <div><h2>Pay remaining balance · {money(amountDue)}</h2><p>Payment is confirmed by the cafe staff; screenshots do not count as verification.</p></div>
     <div className="customer-payment-methods">
      <button type="button" className="customer-payment-method" disabled={busy||!data.cash_enabled} onClick={()=>selectMethod('CASH')}>
-      <b>Cash</b><span>{data.cash_enabled?'Pay at the counter':'Cash payments are currently disabled'}</span>
+      <b>Cash · {money(amountDue)}</b><span>{data.cash_enabled?'Pay this amount at the counter':'Cash payments are currently disabled'}</span>
      </button>
      <button type="button" className="customer-payment-method" disabled={busy||!data.upi_configured} onClick={()=>selectMethod('UPI')}>
-      <b>UPI</b><span>{data.upi_configured?`${data.upi_qr_enabled?'Scan QR code':''}${data.upi_qr_enabled&&data.upi_app_enabled?' or ':''}${data.upi_app_enabled?'open a UPI app':''}${data.upi_dynamic_amount?' with the bill amount prefilled':' (enter the amount manually)'}`:data.upi_enabled?'Cafe UPI settings need attention':'UPI payments are currently disabled'}</span>
+      <b>UPI · {money(amountDue)}</b><span>{data.upi_configured?`${data.upi_qr_enabled?'Scan QR code':''}${data.upi_qr_enabled&&data.upi_app_enabled?' or ':''}${data.upi_app_enabled?'open a UPI app':''}${data.upi_dynamic_amount?' with the amount prefilled':' (enter the amount due manually)'}`:data.upi_enabled?'Cafe UPI settings need attention':'UPI payments are currently disabled'}</span>
      </button>
     </div>
    </div>
-  ):(
+  ):!waitingForOrders&&(
    <div className="customer-payment-instructions">
     <div className="customer-payment-heading"><div><h2>{isPaid?'Payment confirmed':isKhataDue?'Added to Customer Khata':request?.method==='UPI'?'Pay by UPI':'Pay at the counter'}</h2><p>{isPaid?'The manager verified payment. Your paid bill is ready to download.':isKhataDue?'This bill is recorded as customer credit. The outstanding amount remains due and is not marked paid.':request?.method==='UPI'?'Use the QR or open your UPI app. The cafe will verify the credit manually.':'Tell the manager your table number and pay the bill in cash.'}</p></div><span className={`customer-payment-state ${isPaid?'verified':isKhataDue?'due':request?.status?.toLowerCase()||'pending'}`}>{isPaid?'PAID':isKhataDue?billStatus:request?.status==='PROOF_UPLOADED'?'Proof uploaded':'Awaiting verification'}</span></div>
     {!isPaid&&request.method==='UPI'&&(data.upi_qr||data.upi_link)&&<div className="customer-upi-payment">
      {data.upi_qr&&<div className="customer-upi-qr"><b>Show UPI QR Code</b><img src={data.upi_qr} alt="Cafe UPI payment QR code"/><small>Scan with any supported UPI app.</small></div>}
-     <div className="customer-upi-actions"><b>{data.upi_payee_name||'The Elevene 11 Cafe'}</b><strong>{money(bill.grand_total)}</strong>
-      {data.upi_dynamic_amount===false&&<small>Enter this bill amount in your UPI app.</small>}
+     <div className="customer-upi-actions"><b>{data.upi_payee_name||'The Elevene 11 Cafe'}</b><strong>{money(amountDue)}</strong>
+      {data.upi_dynamic_amount===false&&<small>Enter this amount due in your UPI app.</small>}
       {data.upi_link&&<><a className="primary" href={data.upi_link}>Pay with UPI App</a><small>PhonePe, Google Pay, Paytm and BHIM availability depends on your device.</small></>}
      </div>
     </div>}
@@ -488,9 +486,9 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh,reviewUrl,el
 
 function Customer(){
  const{token,orderId}=useParams(),navigate=useNavigate(),location=useLocation();
- const[data,setData]=useState(null),[cart,setCart]=useState({}),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null);
- const orderRequestId=useRef(null),orderInFlight=useRef(false);
- const reviewRedirected=useRef(false),servedRedirect=useRef(null);
+ const[data,setData]=useState(null),[cart,setCart]=useState({}),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null),[proofPreviewUrl,setProofPreviewUrl]=useState(''),[upiLaunchMessage,setUpiLaunchMessage]=useState(''),[upiCopied,setUpiCopied]=useState(false);
+ const orderRequestId=useRef(null),orderInFlight=useRef(false),endedSessionCode=useRef(null),proofInput=useRef(null);
+ const servedRedirect=useRef(null);
  const clientToken=useState(()=>{let value=sessionStorage.getItem('e11_customer_device');if(!value){value=crypto.randomUUID();sessionStorage.setItem('e11_customer_device',value)}return value})[0];
  const itemCount=Object.values(cart).reduce((total,quantity)=>total+quantity,0);
  const cartItems=data?.menu.filter(item=>cart[item.id]>0)||[];
@@ -525,21 +523,49 @@ function Customer(){
  const trackingOrder=historyOrders.find(order=>String(order.id)===String(orderId))||null;
  const trackingRemaining=useOrderCountdown(trackingOrder);
  const trackingPercent=trackingOrder?.estimated_minutes&&trackingRemaining!==null?Math.min(100,Math.max(0,(Number(trackingOrder.estimated_minutes)*60-trackingRemaining)/(Number(trackingOrder.estimated_minutes)*60)*100)):Number(trackingOrder?.progress_percent||0);
- async function load(){try{const next=await api(`/customer/${token}`);setData(next);return next}catch(error){setMessage(error.message);return null}}
+ async function load(){
+  const sessionKey=`e11_customer_session_${token}`;
+  const storedSessionCode=sessionStorage.getItem(sessionKey);
+  if(storedSessionCode){
+   try{
+    await api(`/customer/session/${storedSessionCode}?client_token=${encodeURIComponent(clientToken)}`);
+   }catch(error){
+    if(error.message==='This customer session is closed'){
+     setData(null);setClosed(true);return null;
+    }
+    setMessage(error.message);return null;
+   }
+  }
+  try{
+   const next=await api(`/customer/${token}`);
+   sessionStorage.setItem(sessionKey,next.session.code);
+   setClosed(false);setData(next);return next;
+  }catch(error){setMessage(error.message);return null}
+ }
  useEffect(()=>{load();api('/settings/google-review').then(value=>setReview(value.url||''));},[token]);
  async function refreshSession(){
   if(!data?.session?.code)return;
   try{
    const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);
+   if(endedSessionCode.current===data.session.code)return;
    const paymentRequests=value.order_payment_requests||[];
    setClosed(false);setEligible(!!value.client_ordered);setOrderHistory(value.orders||[]);
    setMilestones(value.progress_milestones||{queuePercent:20,almostReadyPercent:80});
    setOrderPayment(current=>{
-    if(current)return paymentRequests.find(payment=>payment.id===current.id)||current;
-    return paymentRequests.find(payment=>['PENDING','SUBMITTED','VERIFYING','REJECTED'].includes(payment.status))||null;
+   if(current){
+    const refreshed=paymentRequests.find(payment=>payment.id===current.id);
+    return refreshed?{...current,...refreshed}:current;
+   }
+   return paymentRequests.find(payment=>['PENDING','SUBMITTED','VERIFYING','CASH_PENDING','RECEIVED','REJECTED'].includes(payment.status))||null;
    });
-   setData(current=>current?{...current,session:{...current.session,status:value.session.status,started_at:value.session.started_at},bill:{...current.bill,...value.session},progress_milestones:value.progress_milestones,payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference,customer_reference:value.session.customer_reference}:null,order_payment_requests:paymentRequests,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_enabled:value.upi_enabled,upi_configured:value.upi_configured,upi_payee_name:value.upi_payee_name,upi_qr_enabled:value.upi_qr_enabled,upi_app_enabled:value.upi_app_enabled,upi_dynamic_amount:value.upi_dynamic_amount,cash_enabled:value.cash_enabled}:current);
-  }catch(error){if(error.message==='This customer session is closed'){setClosed(true);setOrderHistory([])}}
+   setData(current=>current?{...current,session:{...current.session,status:value.session.status,started_at:value.session.started_at,final_bill_requested_at:value.session.final_bill_requested_at,pending_orders:value.session.pending_orders,pending_order_payments:value.session.pending_order_payments,pending_payment_requests:value.session.pending_payment_requests,closure_source:value.session.closure_source,closure_reason:value.session.closure_reason},bill:{...current.bill,...value.session},progress_milestones:value.progress_milestones,payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference,customer_reference:value.session.customer_reference}:null,order_payment_requests:paymentRequests,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_enabled:value.upi_enabled,upi_configured:value.upi_configured,upi_payee_name:value.upi_payee_name,upi_qr_enabled:value.upi_qr_enabled,upi_app_enabled:value.upi_app_enabled,upi_dynamic_amount:value.upi_dynamic_amount,cash_enabled:value.cash_enabled}:current);
+  }catch(error){
+   if(error.message==='This customer session is closed'){
+    endedSessionCode.current=data.session.code;
+    setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);
+    setClosed(true);setOrderHistory([]);
+   }else setMessage(error.message);
+  }
  }
  useEffect(()=>{if(!data?.session?.code)return;refreshSession();const timer=setInterval(refreshSession,5000);return()=>clearInterval(timer)},[data?.session?.code]);
  useEffect(()=>{
@@ -547,6 +573,7 @@ function Customer(){
   const socket=io(socketUrl,{autoConnect:false});
   socket.on('connect',()=>socket.emit('customer:subscribe',{session_code:data.session.code,client_token:clientToken},result=>{if(result?.error)setMessage(result.error)}));
   ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,refreshSession));
+  socket.on('session:ended',()=>{endedSessionCode.current=data.session.code;setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);setClosed(true);setOrderHistory([])});
   socket.connect();
   return()=>socket.disconnect();
  },[data?.session?.code,clientToken]);
@@ -563,18 +590,12 @@ function Customer(){
   return()=>clearTimeout(timer);
  },[orderId,trackingOrder?.id,trackingOrder?.status,navigate,token]);
  useEffect(()=>{
-  if(orderPayment?.status!=='VERIFIED'||!orderPayment.order_id)return;
+  if(!['VERIFIED','RECEIVED'].includes(orderPayment?.status)||!orderPayment.order_id)return;
   if(String(orderId)===String(orderPayment.order_id)){setOrderPayment(null);return}
   setCart({});orderRequestId.current=null;setCartOpen(false);
   setMessage('Payment verified. Your order has been sent to the kitchen.');
   navigate(`/customer/${token}/orders/${orderPayment.order_id}`);
  },[orderPayment?.status,orderPayment?.order_id,orderId,navigate,token]);
- useEffect(()=>{
-  const sessionId=data?.session?.id;
-  if(!sessionId||!eligible||!review||data?.payment_request?.status!=='VERIFIED'||data?.bill?.payment_status!=='PAID')return;
-  if(reviewRedirected.current||sessionStorage.getItem(googleReviewRedirectKey(sessionId)))return;
-  reviewRedirected.current=redirectToGoogleReview(sessionId,review);
- },[data?.bill?.payment_status,data?.payment_request?.status,data?.session?.id,eligible,review]);
  useEffect(()=>{
   if(!cartOpen)return;
   const previousOverflow=document.body.style.overflow;
@@ -583,7 +604,16 @@ function Customer(){
   window.addEventListener('keydown',closeOnEscape);
   return()=>{document.body.style.overflow=previousOverflow;window.removeEventListener('keydown',closeOnEscape)};
  },[cartOpen,ordering]);
- const paymentPending=Boolean(orderPayment&&['PENDING','SUBMITTED','VERIFYING'].includes(orderPayment.status));
+ useEffect(()=>{
+  if(!proofFile){setProofPreviewUrl('');return undefined}
+  const preview=URL.createObjectURL(proofFile);
+  setProofPreviewUrl(preview);
+  return()=>URL.revokeObjectURL(preview);
+ },[proofFile]);
+ const paymentPending=Boolean(orderPayment&&['PENDING','SUBMITTED','VERIFYING','CASH_PENDING'].includes(orderPayment.status));
+ const merchantUpiId=orderPayment?.upi_id||new URLSearchParams(orderPayment?.upi_link?.split('?')[1]||'').get('pa')||'';
+ const finalBillRequested=Boolean(data?.session?.final_bill_requested_at||data?.session?.status==='PAYMENT_REQUESTED');
+ const canOrder=data?.session?.status==='ACTIVE'&&!finalBillRequested;
  function updateQuantity(id,quantity){if(paymentPending)return;orderRequestId.current=null;setCart(current=>{const next={...current};if(quantity<=0)delete next[id];else next[id]=quantity;return next})}
  async function startOrderPayment(method){
   if(!cartItems.length||orderInFlight.current||paymentPending)return;
@@ -596,7 +626,7 @@ function Customer(){
    const result=await api(`/customer/${token}/order-payment-requests`,{method:'POST',body:JSON.stringify({items,method,session_code:data.session.code,client_token:clientToken,client_request_id:requestId})});
    setPaymentMethod(result.method);setOrderPayment(result);
    setCheckoutStep(result.status==='PENDING'?'UPI':'WAITING');
-   setUpiReference('');setProofFile(null);
+   setUpiReference('');setProofFile(null);setUpiLaunchMessage('');
    await refreshSession();
   }catch(error){setCartError(error.message)}
   finally{orderInFlight.current=false;setOrdering(false)}
@@ -618,25 +648,72 @@ function Customer(){
   }catch(error){setCartError(error.message)}
   finally{orderInFlight.current=false;setOrdering(false)}
  }
+ function handleProofFileChange(event){
+  const file=event.target.files?.[0]||null;
+  if(!file)return;
+  if(!['image/jpeg','image/png','image/webp'].includes(file.type)){
+   setProofFile(null);setCartError('Choose a JPG, PNG, or WebP image.');
+   event.target.value='';
+   return;
+  }
+  if(file.size>5*1024*1024){
+   setProofFile(null);setCartError('Payment screenshots must be 5 MB or smaller.');
+   event.target.value='';
+   return;
+  }
+  setCartError('');setProofFile(file);
+ }
+ function removeProofFile(){
+  setProofFile(null);
+  if(proofInput.current)proofInput.current.value='';
+ }
+ async function copyMerchantUpi(){
+  if(!merchantUpiId)return;
+  try{
+   await navigator.clipboard.writeText(merchantUpiId);
+   setUpiCopied(true);setCartError('');
+   setTimeout(()=>setUpiCopied(false),1800);
+  }catch{
+   setCartError('Clipboard access is unavailable. You can select and copy the UPI ID manually.');
+  }
+ }
+ function handleUpiAppLaunch(){
+  setUpiLaunchMessage('The browser cannot confirm app launch. If no UPI app opened, retry or scan the QR code. Payment remains pending until cafe verification.');
+ }
  function openCartCheckout(){
   setCartError('');
   if(orderPayment){
    setCheckoutStep(orderPayment.status==='PENDING'?'UPI':orderPayment.status==='REJECTED'?'METHOD':'WAITING');
-   if(orderPayment.status==='REJECTED')setOrderPayment(null);
+   if(orderPayment.status==='REJECTED'){
+    setOrderPayment(null);
+    orderRequestId.current=null;
+    setPaymentMethod('');
+   }
   }else setCheckoutStep('CART');
   setCartOpen(true);
  }
- async function requestBill(){if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}try{await api(`/customer/session/${data.session.code}/request-payment`,{method:'POST',body:JSON.stringify({client_token:clientToken})});setMessage('Final bill requested. Ordering is now locked.');await refreshSession()}catch(error){setMessage(error.message)}}
+ async function requestBill(){
+  if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}
+  try{
+   const result=await api(`/customer/session/${data.session.code}/request-payment`,{
+    method:'POST',body:JSON.stringify({client_token:clientToken})
+   });
+   setMessage(result.pending
+    ?`Final bill requested. Waiting for ${result.pending_orders} order(s) to be served.`
+    :result.closed?'Session closed. Thank you for visiting!':'Final bill requested.');
+   await refreshSession();
+  }catch(error){setMessage(error.message)}
+ }
  async function refreshCheckout(){await refreshSession()}
  function openTracking(id){navigate(`/customer/${token}/orders/${id}`);window.scrollTo({top:0,behavior:'smooth'})}
- if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed by the manager. Customer access to its orders and bill has ended.</p>{eligible&&review&&<a className="primary review-button" href={review} target="_blank" rel="noreferrer">★ Leave us a Google Review</a>}<div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, scan the table QR again to start a fresh session.</p><button className="secondary visit-button" onClick={()=>window.location.reload()}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
+ if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed. Customer access to its orders and bill has ended.</p>{review&&<a className="primary review-button" href={review} target="_blank" rel="noreferrer">★ Leave us a Google Review</a>}<div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, scan the table QR again to start a fresh session.</p><button className="secondary visit-button" onClick={()=>{sessionStorage.removeItem(`e11_customer_session_${token}`);window.location.reload()}}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
  if(!data)return <main className="customer"><img src="/logo.png" className="customer-logo"/><p>{message||'Loading menu…'}</p></main>;
  return <main className="customer customer-ordering">
   <div className="customer-topbar">
    <div className="customer-brand"><img src="/logo.png" className="customer-logo" alt=""/><div><strong>The Elevene 11 Cafe</strong><span>Eat <i>•</i> Sip <i>•</i> Enjoy</span></div></div>
-   <div className={`customer-session-badge${data.session.status==='ACTIVE'?' active':''}`}><span aria-hidden="true"/><div><strong>{data.table.table_name}</strong><small>{data.session.status==='PAYMENT_REQUESTED'?'Payment requested':data.session.status==='CLOSED'?'Session closed':'Session active'}</small></div></div>
+   <div className={`customer-session-badge${canOrder?' active':''}`}><span aria-hidden="true"/><div><strong>{data.table.table_name}</strong><small>{finalBillRequested?'Final bill requested':data.session.status==='CLOSED'?'Session closed':'Session active'}</small></div></div>
   </div>
-  {['PAYMENT_REQUESTED','CLOSED'].includes(data.session.status)?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout} reviewUrl={review} eligible={eligible}/>:orderId?(
+  {finalBillRequested||data.session.status==='CLOSED'?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout}/>:orderId?(
   <>
    <div className="customer-tracking-heading"><div><small>ORDER TRACKING · {data.table.table_name}</small><h1>{trackingOrder?`SLIP NO. ${String(trackingOrder.slip_no).padStart(2,'0')}`:'Loading your slip…'}</h1><p>Your preparation estimate updates from the cafe server. It is an estimate, not a guaranteed delivery time.</p></div><button type="button" className="customer-tracking-back" onClick={()=>navigate(`/customer/${token}`)}>← Back to menu</button></div>
    {message&&<div className="notice customer-message" role="status">{message}</div>}
@@ -682,40 +759,91 @@ function Customer(){
   </div>
   <div className="customer-total"><div className="customer-total-inner">
    <div className="customer-total-info"><span>{itemCount} {itemCount===1?'item':'items'} in your cart</span><b>{money(subtotal)}</b></div>
-   <div className="customer-total-actions"><button className="secondary request-bill-button" disabled={!eligible||itemCount>0||data.session.status!=='ACTIVE'} onClick={requestBill}>{itemCount?'Place or clear cart first':eligible?'Request final bill':'Order to request bill'}</button><button className="primary review-cart-button" disabled={!itemCount||data.session.status!=='ACTIVE'} onClick={openCartCheckout}>{paymentPending?'Continue Payment':'Review Cart'} <span>→</span></button></div>
+   <div className="customer-total-actions"><button className="secondary request-bill-button" disabled={!eligible||itemCount>0||!canOrder||paymentPending} onClick={requestBill}>Request Final Bill</button><button className="primary review-cart-button" disabled={!itemCount||!canOrder} onClick={openCartCheckout}>{paymentPending?'Continue Payment':'Review Cart'} <span>→</span></button></div>
   </div></div>
   {cartOpen&&<div className="cart-overlay" onMouseDown={event=>{if(event.target===event.currentTarget&&!ordering)setCartOpen(false)}}>
    <section className="cart-panel" role="dialog" aria-modal="true" aria-labelledby="cart-title">
-    <header className="cart-header"><div className="cart-header-icon" aria-hidden="true">{checkoutStep==='CART'?'🛒':'₹'}<span>{itemCount}</span></div><div className="cart-header-copy"><h2 id="cart-title">{checkoutStep==='CART'?'Review Cart':checkoutStep==='METHOD'?'Choose Payment':checkoutStep==='UPI'?'Pay with UPI':'Payment Status'}</h2><p>{checkoutStep==='CART'?'Check your items before continuing to payment':'Order goes to the kitchen only after cafe approval'}</p></div><button className="cart-close" aria-label="Close cart" disabled={ordering} onClick={()=>setCartOpen(false)}>×</button></header>
+    <header className="cart-header">
+     {checkoutStep!=='CART'&&checkoutStep!=='WAITING'&&<button type="button" className="cart-back" aria-label="Back to cart" onClick={()=>{setCheckoutStep('CART');setCartError('')}}>←</button>}
+     <div className="cart-header-icon" aria-hidden="true">{checkoutStep==='CART'?'🛒':checkoutStep==='METHOD'?'▣':'₹'}<span>{itemCount}</span></div>
+     <div className="cart-header-copy">
+      <span className="cart-header-brand">THE ELEVEN 11 CAFE · EAT • SIP • ENJOY</span>
+      <h2 id="cart-title">{checkoutStep==='CART'?'Review Your Order':checkoutStep==='METHOD'?'Choose Payment Method':checkoutStep==='UPI'?'Pay with UPI':'Payment Verification'}</h2>
+      <p>{checkoutStep==='CART'?'Check your items before payment':checkoutStep==='METHOD'?'Select how you would like to pay':checkoutStep==='UPI'?'Pay the exact amount, then submit your UTR':'Cafe approval is required to place your order'}</p>
+     </div>
+     <button type="button" className="cart-close" aria-label="Close checkout" disabled={ordering} onClick={()=>setCartOpen(false)}>×</button>
+    </header>
     <div className={`cart-body${checkoutStep!=='CART'?' order-payment-body':''}`}>
      {checkoutStep==='CART'?<>
-     <section className="cart-items-section" aria-label="Cart items"><div className="cart-items-heading"><div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>{itemCount>0&&<button className="cart-clear-link" onClick={()=>{setCart({});orderRequestId.current=null;setCartError('')}}>Clear cart</button>}</div>
-      {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
-       <div className="cart-item-image"><CustomerProductImage item={item}/></div>
-       <div className="cart-item-details"><h4>{item.name}</h4><p>{item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
-       <div className="cart-item-quantity" aria-label={`Quantity of ${item.name}`}><button disabled={ordering||paymentPending} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button><span>{cart[item.id]}</span><button disabled={ordering||paymentPending} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button></div>
-       <button className="cart-item-remove" disabled={ordering||paymentPending} aria-label={`Remove ${item.name} from cart`} onClick={()=>updateQuantity(item.id,0)}>×</button>
-      </article>)}</div>:<div className="cart-empty"><span aria-hidden="true">🛍</span><h3>Your cart is empty</h3><p>Browse the menu and add something delicious.</p></div>}
-     </section>
-     <aside className="cart-summary"><div className="cart-summary-heading"><span aria-hidden="true">◆</span><h3>Order Summary</h3></div><div className="cart-summary-content"><div className="cart-summary-row"><span>Items</span><b>{itemCount}</b></div><div className="cart-summary-row"><span>Subtotal</span><b>{money(subtotal)}</b></div><div className="cart-summary-total"><span>Total</span><strong>{money(subtotal)}</strong></div><p>Any applicable taxes or discounts will be confirmed when your bill is prepared.</p><div className="cart-summary-note"><span aria-hidden="true">✓</span>Freshly prepared, just for you</div></div></aside>
+      <section className="cart-items-section" aria-label="Cart items">
+       <div className="cart-items-heading">
+        <div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>
+        {itemCount>0&&<button type="button" className="cart-clear-link" disabled={ordering||paymentPending} onClick={()=>{setCart({});orderRequestId.current=null;setCartError('')}}>Clear cart</button>}
+       </div>
+       {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
+        <div className="cart-item-image"><CustomerProductImage item={item}/></div>
+        <div className="cart-item-details"><h4>{item.name}</h4><p>{item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
+        <div className="cart-item-quantity" aria-label={`Quantity of ${item.name}`}>
+         <button type="button" disabled={ordering||paymentPending} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button>
+         <span>{cart[item.id]}</span>
+         <button type="button" disabled={ordering||paymentPending} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button>
+        </div>
+        <button type="button" className="cart-item-remove" disabled={ordering||paymentPending} aria-label={`Remove ${item.name} from cart`} onClick={()=>updateQuantity(item.id,0)}>×</button>
+       </article>)}</div>:<div className="cart-empty"><span aria-hidden="true">🛍</span><h3>Your cart is empty</h3><p>Browse the menu and add something delicious.</p></div>}
+      </section>
+      <aside className="cart-summary">
+       <div className="cart-summary-heading"><span aria-hidden="true">▤</span><h3>Order Summary</h3></div>
+       <div className="cart-summary-content">
+        <div className="cart-summary-row"><span>Items</span><b>{itemCount}</b></div>
+        <div className="cart-summary-row"><span>Subtotal</span><b>{money(subtotal)}</b></div>
+        <div className="cart-summary-total"><span>Total payable</span><strong>{money(subtotal)}</strong></div>
+        <p>Applicable taxes or discounts are included only when configured by the cafe.</p>
+        <div className="cart-summary-note"><span aria-hidden="true">✓</span>Freshly prepared, just for you</div>
+       </div>
+      </aside>
      </>:checkoutStep==='METHOD'?<section className="order-payment-methods">
-      <div className="order-payment-amount"><small>Total payable</small><strong>{money(subtotal)}</strong></div>
-      <p>Select how you will pay. This sends a verification request to the cafe; no kitchen order is created yet.</p>
-      <button type="button" disabled={ordering||!data.upi_configured} onClick={()=>{if(paymentMethod!=='UPI')orderRequestId.current=null;setPaymentMethod('UPI');startOrderPayment('UPI')}}><span>◉</span><b>Pay with UPI</b><small>{data.upi_configured?'Scan the cafe QR or open your UPI app':'UPI is not configured by the cafe'}</small></button>
-      <button type="button" disabled={ordering||!data.cash_enabled} onClick={()=>{if(paymentMethod!=='CASH')orderRequestId.current=null;setPaymentMethod('CASH');startOrderPayment('CASH')}}><span>₹</span><b>Pay by Cash</b><small>{data.cash_enabled?'Admin will confirm cash received':'Cash payment is disabled'}</small></button>
+      <div className="order-payment-amount"><small>Total payable</small><strong>{money(subtotal)}</strong><span>{itemCount} {itemCount===1?'item':'items'} in your order</span></div>
+      <div className="order-payment-options" role="group" aria-label="Payment method">
+       <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||!data.upi_configured} onClick={()=>{if(paymentMethod!=='UPI')orderRequestId.current=null;setPaymentMethod('UPI');setCartError('')}}>
+        <span className="order-payment-option-icon upi" aria-hidden="true">UPI</span>
+        <span className="order-payment-option-copy"><b>Pay with UPI</b><small>{data.upi_configured?'Fast and convenient digital payment.':'UPI is not configured by the cafe.'}</small></span>
+        <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='UPI'?'✓':'›'}</span>
+       </button>
+       <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||!data.cash_enabled} onClick={()=>{if(paymentMethod!=='CASH')orderRequestId.current=null;setPaymentMethod('CASH');setCartError('')}}>
+        <span className="order-payment-option-icon cash" aria-hidden="true">₹</span>
+        <span className="order-payment-option-copy"><b>Pay by Cash</b><small>{data.cash_enabled?'The cafe will confirm cash received.':'Cash payment is disabled.'}</small></span>
+        <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='CASH'?'✓':'›'}</span>
+       </button>
+      </div>
+      <div className="order-payment-approval-note"><span aria-hidden="true">i</span>Your order will be sent to the kitchen after cafe approval.</div>
      </section>:checkoutStep==='UPI'&&orderPayment?.status==='PENDING'?<section className="order-payment-upi">
-      <div className="order-payment-amount"><small>Pay exactly</small><strong>{money(orderPayment.amount)}</strong></div>
-      {orderPayment.upi_qr&&<img className="order-payment-qr" src={orderPayment.upi_qr} alt="Cafe UPI payment QR"/>}
-      {orderPayment.payee_name&&<p>Payee: <strong>{orderPayment.payee_name}</strong></p>}
-      {orderPayment.upi_id&&<p>UPI ID: <strong>{orderPayment.upi_id}</strong></p>}
-      {orderPayment.upi_link&&<a className="order-payment-app-link" href={orderPayment.upi_link}>Open UPI app</a>}
-      <form onSubmit={submitOrderUpi}>
-       <label htmlFor="order-upi-reference">UPI transaction ID / UTR</label>
-       <input id="order-upi-reference" autoComplete="off" maxLength={255} required value={upiReference} onChange={event=>setUpiReference(event.target.value)} placeholder="Enter the reference from your UPI app"/>
-       <label htmlFor="order-payment-proof">Payment screenshot (optional)</label>
-       <input id="order-payment-proof" type="file" accept="image/jpeg,image/png,image/webp" disabled={ordering} onChange={event=>setProofFile(event.target.files?.[0]||null)}/>
-       <small>JPG, PNG or WebP · up to 5 MB. UTR and screenshot are not automatic payment confirmation.</small>
-       <button className="cart-place-button" type="submit" disabled={ordering||!upiReference.trim()}>{ordering?'Submitting…':'Submit payment for verification'}</button>
+      <div className="order-payment-session">
+       <div><span>TABLE NO.</span><strong>{data.table.table_name}</strong></div>
+       <div><span>AMOUNT</span><strong>{money(orderPayment.amount)}</strong></div>
+      </div>
+      <p className="order-payment-instruction">Pay the exact amount, then return here to enter your UTR. Cafe verification is required before your order reaches the kitchen.</p>
+      {orderPayment.upi_qr?<div className="order-payment-qr-wrap"><img className="order-payment-qr" src={orderPayment.upi_qr} alt="Dynamic cafe UPI payment QR code"/></div>:<div className="order-payment-qr-unavailable">QR payment is unavailable. Use a UPI app if enabled by the cafe.</div>}
+      {orderPayment.upi_link&&<a className="order-payment-app-link" href={orderPayment.upi_link} onClick={handleUpiAppLaunch}><span aria-hidden="true">▦</span>Open UPI App</a>}
+      {upiLaunchMessage&&<p className="order-payment-launch-note" role="status">{upiLaunchMessage}</p>}
+      {orderPayment.payee_name&&<p className="order-payment-payee">Pay to <strong>{orderPayment.payee_name}</strong></p>}
+      {merchantUpiId&&<div className="order-payment-upi-id"><span><small>Merchant UPI ID</small><strong>{merchantUpiId}</strong></span><button type="button" onClick={copyMerchantUpi}>{upiCopied?'Copied':'Copy'}</button></div>}
+      <form id="order-payment-form" onSubmit={submitOrderUpi}>
+       <label htmlFor="order-upi-reference">UPI Transaction ID / UTR</label>
+       <input id="order-upi-reference" type="text" inputMode="text" enterKeyHint="done" autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} maxLength={255} required value={upiReference} onChange={event=>setUpiReference(event.target.value)} placeholder="Enter the reference from your UPI app"/>
+       <small className="order-payment-field-help">Enter the transaction reference shown in your UPI app (up to 255 characters).</small>
+       <label htmlFor="order-payment-proof" className="order-payment-proof-label">Payment screenshot <span>Optional</span></label>
+       <label className="order-payment-proof-upload" htmlFor="order-payment-proof">
+        <span className="order-payment-proof-icon" aria-hidden="true">▧</span>
+        <span><b>{proofFile?'Replace screenshot':'Choose screenshot'}</b><small>JPG, PNG or WebP · Max 5 MB</small></span>
+        <span className="order-payment-proof-browse">Browse</span>
+        <input ref={proofInput} id="order-payment-proof" type="file" accept="image/jpeg,image/png,image/webp" disabled={ordering} onChange={handleProofFileChange}/>
+       </label>
+       {proofFile&&<div className="order-payment-proof-preview">
+        {proofPreviewUrl&&<img src={proofPreviewUrl} alt="Selected payment proof preview"/>}
+        <span><b>{proofFile.name}</b><small>{(proofFile.size/1024/1024).toFixed(2)} MB</small></span>
+        <button type="button" disabled={ordering} onClick={removeProofFile}>Remove</button>
+       </div>}
+       <div className="order-payment-proof-notice" role="note">Payment proof submission does not automatically confirm payment. Cafe verification is required.</div>
       </form>
      </section>:<section className="order-payment-waiting">
       {orderPayment?.status==='REJECTED'?<>
@@ -724,18 +852,28 @@ function Customer(){
        <p>No order was sent to the kitchen. You can retry payment for the items in your cart.</p>
        <button className="cart-place-button" type="button" onClick={()=>{setOrderPayment(null);orderRequestId.current=null;setPaymentMethod('');setCheckoutStep('METHOD');setCartError('')}}>Retry payment</button>
       </>:<>
-       <span className="order-payment-status pending">Waiting for cafe approval</span>
-       <h3>{orderPayment?.method==='CASH'?'Cash request submitted':'Payment submitted successfully'}</h3>
-       <p>The cafe will verify your {orderPayment?.method==='CASH'?'cash payment':'UPI credit'} manually. Your order is not in the kitchen yet. This screen updates automatically.</p>
+       <span className="order-payment-status pending"><i aria-hidden="true"/>Awaiting cafe verification</span>
+       <h3>{orderPayment?.method==='CASH'?'Cash request submitted – Awaiting Cafe Confirmation':'Payment Submitted – Awaiting Cafe Verification'}</h3>
+       <p>{orderPayment?.method==='CASH'?'Please pay cash at the cafe counter. The cafe will confirm receipt before your order is sent to the kitchen.':'Your payment proof has been received for review. Your order is not in the kitchen yet. This screen updates automatically.'}</p>
+       <div className="order-payment-receipt">
+        <div><span>Table</span><strong>{data.table.table_name}</strong></div>
+        <div><span>Order reference</span><strong>{orderPayment?.order_number||`Payment #${orderPayment?.id||''}`}</strong></div>
+        <div><span>Amount</span><strong>{money(orderPayment?.amount||subtotal)}</strong></div>
+       </div>
       </>}
      </section>}
     </div>
     <footer className="cart-footer">
      {checkoutStep==='CART'?<>
-      <button className="cart-clear-button" disabled={!itemCount||ordering||paymentPending} onClick={()=>{setCart({});orderRequestId.current=null;setCartError('')}}><span aria-hidden="true">⌫</span> Clear Cart</button>
-      <button className="cart-continue-button" disabled={ordering||paymentPending} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Continue Ordering</button>
-      <button className="cart-place-button" disabled={!itemCount||ordering} onClick={()=>setCheckoutStep(paymentPending?(orderPayment.status==='PENDING'?'UPI':'WAITING'):'METHOD')}>Proceed to Payment <span aria-hidden="true">→</span></button>
-     </>:<button className="cart-continue-button" disabled={ordering} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Close</button>}
+      <button type="button" className="cart-continue-button" disabled={ordering||paymentPending} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Continue Ordering</button>
+      <button type="button" className="cart-place-button" disabled={!itemCount||ordering} onClick={()=>{if(paymentPending)setCheckoutStep(orderPayment.status==='PENDING'?'UPI':'WAITING');else{setPaymentMethod('');setCheckoutStep('METHOD')}}}>Proceed to Payment <span aria-hidden="true">→</span></button>
+     </>:checkoutStep==='METHOD'?<>
+      <button type="button" className="cart-continue-button" disabled={ordering} onClick={()=>setCheckoutStep('CART')}><span aria-hidden="true">←</span> Back to Cart</button>
+      <button type="button" className="cart-place-button" disabled={!paymentMethod||ordering} onClick={()=>startOrderPayment(paymentMethod)}>{ordering?'Starting…':'Continue to Pay'} <span aria-hidden="true">→</span></button>
+     </>:checkoutStep==='UPI'&&orderPayment?.status==='PENDING'?<>
+      <button type="button" className="cart-continue-button" disabled={ordering} onClick={()=>setCartOpen(false)}>Close</button>
+      <button type="submit" form="order-payment-form" className="cart-place-button" disabled={ordering||!upiReference.trim()}>{ordering?'Submitting…':'Submit Payment for Verification'}</button>
+     </>:<button type="button" className="cart-continue-button cart-footer-close" disabled={ordering} onClick={()=>setCartOpen(false)}>Close</button>}
      {cartError&&<p className="cart-error" role="alert">{cartError}</p>}
     </footer>
    </section>
@@ -782,5 +920,5 @@ function DailyHistory(){
 }
 
 function CafeHomepage(){useEffect(()=>{const previousTitle=document.title;document.title='The Eleven 11 Cafe | Sip. Bite. Repeat.';return()=>{document.title=previousTitle}},[]);return <iframe title="The Eleven 11 Cafe homepage" src="/homepage/index.html" allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>}
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<Tables/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/billing" element={<BillingSessions api={api}/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<TablesManagement api={api} role={auth.user?.role}/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/order-history" element={<OrderAnalytics api={api} initialView="orders"/>}/><Route path="/daily-reports" element={<OrderAnalytics api={api} initialView="reports"/>}/><Route path="/analytics" element={<OrderAnalytics api={api} initialView="analytics"/>}/><Route path="/billing" element={<BillingSessions api={api} role={auth.user?.role}/>}/><Route path="/session-history" element={<BillingSessions api={api} role={auth.user?.role} initialView="history"/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);

@@ -3,14 +3,14 @@ import './billing.css';
 
 const apiBaseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 
-export default function BillingSessions({ api }) {
+export default function BillingSessions({ api, role, initialView = 'live' }) {
   const [sessions, setSessions] = useState([]);
   const [tables, setTables] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [selected, setSelected] = useState(null);
   const [historyTableId, setHistoryTableId] = useState('');
   const [history, setHistory] = useState([]);
-  const [view, setView] = useState('live');
+  const [view, setView] = useState(initialView);
   const [proofUrl, setProofUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -22,6 +22,8 @@ export default function BillingSessions({ api }) {
   const [khataCustomer, setKhataCustomer] = useState(null);
   const [customerForm, setCustomerForm] = useState({ customer_name: '', mobile: '', address: '', notes: '' });
   const [creatingCustomer, setCreatingCustomer] = useState(false);
+
+  useEffect(() => setView(initialView), [initialView]);
 
   async function load() {
     try {
@@ -56,7 +58,11 @@ export default function BillingSessions({ api }) {
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => { loadSelected(selectedId); }, [selectedId]);
+  useEffect(() => {
+    loadSelected(selectedId);
+    const timer = setInterval(() => loadSelected(selectedId), 5000);
+    return () => clearInterval(timer);
+  }, [selectedId]);
 
   useEffect(() => {
     if (!khataOpen) return undefined;
@@ -132,6 +138,14 @@ export default function BillingSessions({ api }) {
     } finally {
       setBusy(false);
     }
+
+    async function closeSession() {
+      if (!selected?.closure_readiness?.eligible || role !== 'ADMIN') return;
+      const reason = window.prompt('Optional reason for closing this table session:', '');
+      if (reason === null) return;
+      if (!window.confirm(`Close ${selected.table_name}? The session is fully paid and all orders are complete.`)) return;
+      await runAction('sessions', `${selected.session_id}/close`, { reason });
+    }
   }
 
   function openKhataPicker() {
@@ -161,7 +175,7 @@ export default function BillingSessions({ api }) {
 
   async function addBillToKhata() {
     if (!selected?.bill_id || !khataCustomer) return;
-    const amount = Number(selected.grand_total) - Number(selected.paid_amount || 0);
+    const amount = Number(selected.amount_due);
     if (!window.confirm(`Add ${money(amount)} due for ${khataCustomer.customer_name} to Khata? The bill will be marked DUE, not PAID.`)) return;
     setBusy(true);
     setError('');
@@ -195,14 +209,15 @@ export default function BillingSessions({ api }) {
 
   const money = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
   const canVerify = selected && ['REQUESTED', 'PROOF_UPLOADED'].includes(selected.payment_request_status);
-  const canAddToKhata = canVerify && selected.payment_status === 'UNPAID';
-  const canClosePaid = selected?.payment_request_status === 'VERIFIED' && selected.payment_status === 'PAID';
-  const canCloseKhata = ['DUE', 'PARTIAL'].includes(selected?.payment_status)
-    && selected?.payment_request_status === 'DUE' && Number(selected.customer_id) > 0;
-  const isCustomerDue = selected && ['DUE', 'PARTIAL'].includes(selected.payment_status);
+  const canAddToKhata = canVerify && ['UNPAID', 'PARTIAL'].includes(selected.payment_status)
+    && !Number(selected.customer_id) && Number(selected.amount_due) > 0
+    && Number(selected.pending_orders) === 0 && Number(selected.pending_order_payments) === 0;
+  const canCloseManually = role === 'ADMIN' && selected?.closure_readiness?.eligible;
+  const isCustomerDue = selected && (selected.payment_status === 'DUE'
+    || selected.payment_status === 'PARTIAL' && Number(selected.customer_id) > 0);
   const counts = {
-    occupied: sessions.filter(session => session.session_status === 'ACTIVE').length,
-    billing: sessions.filter(session => session.session_status === 'PAYMENT_REQUESTED').length,
+    occupied: sessions.filter(session => ['ACTIVE', 'PAYMENT_REQUESTED'].includes(session.session_status)).length,
+    billing: sessions.filter(session => session.final_bill_requested_at || session.session_status === 'PAYMENT_REQUESTED').length,
     available: tables.filter(table => !table.session_id).length
   };
 
@@ -230,9 +245,9 @@ export default function BillingSessions({ api }) {
             <h2>Open table sessions <span>{sessions.length}</span></h2>
             {loading ? <p className="billing-empty">Loading sessions…</p> : sessions.length ? sessions.map(session => (
               <button type="button" className={`billing-session-card ${selectedId === session.session_id ? 'selected' : ''}`} key={session.session_id} onClick={() => setSelectedId(session.session_id)}>
-                <span className={`billing-session-mark ${session.session_status === 'PAYMENT_REQUESTED' ? 'requested' : ''}`}>▤</span>
-                <span className="billing-session-card-copy"><b>{session.table_name}</b><small>{session.order_count} orders · {session.payment_status === 'DUE' || session.payment_status === 'PARTIAL' ? 'Khata due' : session.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested' : 'Ordering open'}</small></span>
-                <strong>{money(session.grand_total)}</strong>
+                <span className={`billing-session-mark ${session.final_bill_requested_at || session.session_status === 'PAYMENT_REQUESTED' ? 'requested' : ''}`}>▤</span>
+                <span className="billing-session-card-copy"><b>{session.table_name}</b><small>{session.order_count} orders · {session.final_bill_requested_at || session.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested' : session.payment_status === 'DUE' || session.payment_status === 'PARTIAL' && Number(session.customer_id) > 0 ? 'Khata due' : session.payment_status === 'PARTIAL' ? 'Partially paid' : 'Ordering open'}</small></span>
+                <strong>{money(session.outstanding_balance)}</strong>
               </button>
             )) : <p className="billing-empty">No open table sessions.</p>}
           </section>
@@ -241,9 +256,19 @@ export default function BillingSessions({ api }) {
             {!selected ? <p className="billing-empty">Select a table session to view its orders and payment.</p> : (
               <>
                 <header className="billing-detail-heading">
-                  <div><small>TABLE SESSION</small><h2>{selected.table_name}</h2><span>{selected.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested · ordering locked' : 'Active · accepting orders'}</span></div>
+                  <div><small>TABLE SESSION</small><h2>{selected.table_name}</h2><span>{selected.final_bill_requested_at || selected.session_status === 'PAYMENT_REQUESTED' ? 'Final bill requested · ordering locked' : 'Active · accepting orders'}</span></div>
                   <span className={`billing-payment-badge ${selected.payment_request_status?.toLowerCase() || 'unrequested'}`}>{selected.payment_request_status?.replaceAll('_', ' ') || 'No bill request'}</span>
                 </header>
+                <div className="billing-readiness">
+                  <div><span>Session duration</span><b>{Math.floor(Number(selected.session_duration_minutes || 0) / 60)}h {Number(selected.session_duration_minutes || 0) % 60}m</b></div>
+                  <div><span>Total orders</span><b>{selected.orders?.length || 0}</b></div>
+                  <div><span>Served orders</span><b>{selected.orders?.filter(order => order.status === 'SERVED').length || 0}</b></div>
+                  <div><span>Orders not complete</span><b>{selected.pending_orders || 0}</b></div>
+                  <div><span>Pending payment requests</span><b>{Number(selected.pending_order_payments || 0) + Number(selected.pending_payment_requests || 0)}</b></div>
+                  <div><span>Outstanding balance</span><b>{money(selected.outstanding_balance ?? selected.amount_due)}</b></div>
+                  {selected.closure_readiness?.reasons?.length > 0 && <p>{selected.closure_readiness.reasons.join(' ')}</p>}
+                  {!selected.closure_readiness?.reasons?.length && <p className="ready">All orders are complete and the session is settled.</p>}
+                </div>
                 <div className="billing-order-list">
                   {selected.orders.map(order => (
                     <article className="billing-order" key={order.id}>
@@ -262,6 +287,14 @@ export default function BillingSessions({ api }) {
                   {selected.payment_status === 'PAID' && <div><span>Verified payment</span><b>{money(selected.paid_amount)} · {selected.payment_method}</b></div>}
                   {isCustomerDue && <div className="billing-khata-due"><span>Customer Khata outstanding</span><b>{money(selected.amount_due)} · Customer #{selected.customer_id}</b></div>}
                 </div>
+                {selected.payments?.length > 0 && <section className="billing-payment-history">
+                  <h3>Verified payments</h3>
+                  {selected.payments.map(payment => <div key={payment.id}>
+                    <span>{payment.payment_type === 'ORDER' ? `Order ${payment.order_number || ''}` : payment.payment_type} · {payment.method}{payment.external_reference ? ` · Ref ${payment.external_reference}` : ''}</span>
+                    <b>{money(payment.amount)}</b>
+                    <small>{payment.verified_at ? new Date(payment.verified_at).toLocaleString('en-IN') : '—'}</small>
+                  </div>)}
+                </section>}
                 {selected.proof_id && <div className="billing-proof">
                   <h3>Customer payment proof <small>Supporting evidence only — verify the actual transaction.</small></h3>
                   {proofUrl ? <a href={proofUrl} target="_blank" rel="noreferrer"><img src={proofUrl} alt="Customer uploaded payment proof"/></a> : <p>Loading proof…</p>}
@@ -269,7 +302,7 @@ export default function BillingSessions({ api }) {
                 <div className="billing-actions">
                   {canVerify && <><button type="button" className="secondary danger" disabled={busy} onClick={rejectPayment}>Reject payment</button><button type="button" className="primary" disabled={busy} onClick={verifyPayment}>{busy ? 'Please wait…' : 'Verify payment'}</button></>}
                   {canAddToKhata && <button type="button" className="billing-khata-button" disabled={busy} onClick={openKhataPicker}>Add unpaid bill to Khata</button>}
-                  {(canClosePaid || canCloseKhata) && <button type="button" className="primary" disabled={busy} onClick={() => runAction('sessions', `${selected.session_id}/close`)}>{busy ? 'Closing…' : canCloseKhata ? 'Close session · Khata due' : 'Close table session'}</button>}
+                  {canCloseManually && <button type="button" className="primary" disabled={busy} onClick={closeSession}>{busy ? 'Closing…' : 'Close table session'}</button>}
                   <button type="button" className="text-action" onClick={() => { setView('history'); refreshHistory(String(selected.table_id)); }}>View table history</button>
                 </div>
                 {selected.requested_method === 'UPI' && selected.payment_request_status !== 'VERIFIED' && <p className="billing-manual-note">Verify the credit in the cafe's bank or UPI app. Do not treat an uploaded screenshot as confirmation.</p>}
@@ -284,9 +317,10 @@ export default function BillingSessions({ api }) {
           </div>
           {history.length ? history.map(session => (
             <article className="billing-history-row" key={session.session_id}>
-              <div><b>Session #{session.session_id}</b><small>{new Date(session.started_at).toLocaleString()} · {session.orders?.length || 0} orders · {session.session_status}</small></div>
+              <div><b>Session #{session.session_id}</b><small>{new Date(session.started_at).toLocaleString()} · {session.session_duration_minutes || 0} minutes · {session.orders?.length || 0} orders · {session.session_status}</small><small>Closed {session.closure_source || '—'}{session.closed_by_name ? ` by ${session.closed_by_name}` : ''}{session.closure_reason ? ` · ${session.closure_reason}` : ''}</small></div>
               <span>{session.payment_status === 'PAID' ? `Paid · ${session.payment_method}` : 'Unpaid'}</span>
               <strong>{money(session.grand_total)}</strong>
+              {session.payments?.length > 0 && <details className="billing-history-orders"><summary>View {session.payments.length} verified payments</summary>{session.payments.map(payment => <div className="billing-history-order" key={payment.id}><b>{payment.payment_type === 'ORDER' ? `Order ${payment.order_number || ''}` : payment.payment_type} · {payment.method} · {money(payment.amount)}</b><small>{payment.verified_at ? new Date(payment.verified_at).toLocaleString('en-IN') : '—'}{payment.external_reference ? ` · Ref ${payment.external_reference}` : ''}</small></div>)}</details>}
               {session.orders?.length > 0 && <details className="billing-history-orders">
                 <summary>View {session.orders.length} orders</summary>
                 {session.orders.map(order => <div className="billing-history-order" key={order.id}>

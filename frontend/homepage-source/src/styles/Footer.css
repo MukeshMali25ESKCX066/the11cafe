@@ -765,6 +765,34 @@
   font-weight: 400;
 }
 
+.footer-developer-credit {
+  display: grid;
+  justify-items: start;
+  width: max-content;
+  max-width: 100%;
+  gap: 2px;
+  margin: 12px 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid rgba(215, 237, 221, 0.8);
+  border-radius: 9px;
+  background: #edf6ed;
+  color: #064630;
+  font-family: var(--body-font);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.footer-developer-credit a {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.footer-developer-credit a:hover {
+  text-decoration: underline;
+}
+
 /* ==========================================
    HEART ANIMATION
 ========================================== */
@@ -1063,6 +1091,12 @@
 
   .footer-credit {
     font-size: 13px;
+  }
+
+  .footer-developer-credit {
+    margin-top: 10px;
+    padding: 6px 9px;
+    font-size: 10px;
   }
 
   .footer-background-text {

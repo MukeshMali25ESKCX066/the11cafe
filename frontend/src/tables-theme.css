@@ -1,0 +1,319 @@
+.tables-shell,
+.tables-shell .content {
+  background: var(--background-light);
+  color: var(--text-primary);
+}
+
+.tables-shell aside {
+  background: var(--dark-green);
+}
+
+.tables-shell .brand {
+  font-family: var(--heading-font);
+  color: var(--white);
+}
+
+.tables-shell .sidebar-nav a {
+  color: var(--mint);
+  border-radius: var(--radius-small);
+  transition: var(--transition);
+}
+
+.tables-shell .sidebar-nav a.active {
+  background: var(--accent);
+  color: var(--white);
+}
+
+.tables-shell .sidebar-nav a:hover,
+.tables-shell .sidebar-nav a:focus {
+  background: var(--secondary);
+}
+
+.tables-shell .who small {
+  color: var(--mint);
+}
+
+.tables-shell .who .ghost {
+  border-color: var(--mint);
+  border-radius: var(--radius-full);
+  color: var(--white);
+}
+
+.tables-page {
+  color: var(--text-primary);
+  font-family: var(--body-font);
+}
+
+.tables-page-heading h1 {
+  color: var(--primary);
+  font-family: var(--heading-font);
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.tables-page-heading p,
+.tables-panel-heading small,
+.managed-table-info > small,
+.session-ready,
+.empty-session p,
+.empty-tables {
+  color: var(--text-secondary);
+}
+
+.tables-date {
+  border: var(--border);
+  border-radius: var(--radius-full);
+  background: var(--white);
+  box-shadow: var(--shadow-small);
+  color: var(--text-primary);
+}
+
+.tables-date span {
+  color: var(--primary);
+}
+
+.table-stat,
+.floor-plan-panel,
+.all-tables-panel,
+.active-session-panel,
+.table-quick-panel,
+.table-qr-promo {
+  border: var(--border);
+  border-radius: var(--radius-medium);
+  box-shadow: var(--shadow-small);
+}
+
+.table-stat {
+  background: var(--white);
+}
+
+.table-stat > span {
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.table-stat.total,
+.tables-brand-banner,
+.active-session-heading,
+.floor-counter,
+.table-qr-promo {
+  background: var(--green-gradient);
+}
+
+.table-stat.total small,
+.tables-brand-banner span,
+.table-qr-promo small {
+  color: var(--mint);
+}
+
+.tables-brand-banner {
+  border-radius: var(--radius-medium);
+  box-shadow: var(--shadow-small);
+}
+
+.tables-brand-banner b,
+.table-qr-promo b,
+.table-qr-promo span {
+  color: var(--white);
+  font-family: var(--heading-font);
+  font-style: normal;
+}
+
+.table-view-switch,
+.table-search,
+.toolbar-button,
+.table-create-form,
+.tables-page .floor-area-switch {
+  border-color: rgba(6, 78, 59, 0.12);
+  background: var(--white);
+}
+
+.table-view-switch,
+.floor-area-switch {
+  border-radius: var(--radius-full);
+}
+
+.table-view-switch button.active,
+.tables-page .floor-area-switch button.active {
+  background: var(--primary);
+  color: var(--white);
+}
+
+.table-search {
+  border-radius: var(--radius-full);
+}
+
+.table-search > span,
+.table-search input,
+.tables-page .table-create-form label {
+  color: var(--text-secondary);
+}
+
+.tables-shell .tables-page button.primary,
+.tables-shell .tables-analytics button.primary {
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-full);
+  background: var(--primary);
+  color: var(--white);
+  transition: var(--transition);
+}
+
+.tables-shell .tables-page button.primary:hover:not(:disabled),
+.tables-shell .tables-analytics button.primary:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--secondary);
+  background: var(--secondary);
+  box-shadow: var(--shadow-medium);
+}
+
+.toolbar-button {
+  border-radius: var(--radius-full);
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.floor-plan-panel,
+.all-tables-panel,
+.active-session-panel,
+.table-quick-panel {
+  background: var(--white);
+}
+
+.tables-panel-heading h2,
+.active-session-panel h2,
+.table-quick-panel h2 {
+  color: var(--primary);
+  font-family: var(--heading-font);
+  font-weight: 600;
+}
+
+.floor-map {
+  border-color: rgba(6, 78, 59, 0.12);
+  border-radius: var(--radius-small);
+  background-color: var(--light-green);
+  background-image:
+    linear-gradient(90deg, rgba(6, 78, 59, 0.07) 1px, transparent 1px),
+    linear-gradient(rgba(6, 78, 59, 0.07) 1px, transparent 1px);
+}
+
+.floor-counter {
+  border-color: var(--primary);
+  border-radius: var(--radius-small);
+  box-shadow: var(--shadow-small);
+}
+
+.floor-entry {
+  border-color: var(--primary);
+  background: var(--secondary);
+}
+
+.floor-table {
+  border-color: rgba(6, 78, 59, 0.2);
+  border-radius: var(--radius-small);
+  color: var(--primary);
+  box-shadow: var(--shadow-small);
+  transition: var(--transition);
+}
+
+.floor-table:not(.occupied):not(.billing) {
+  background: var(--white);
+}
+
+.floor-table:not(.occupied):not(.billing) small,
+.floor-legend .available-dot,
+.table-status:not(.occupied):not(.billing) i {
+  background: var(--accent);
+}
+
+.managed-table-card {
+  border-color: rgba(6, 78, 59, 0.12);
+  border-radius: var(--radius-small);
+  background: var(--light-green);
+}
+
+.managed-table-card.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.table-thumb:not(.occupied):not(.billing) {
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.managed-table-actions button,
+.qr-action {
+  border-radius: var(--radius-small);
+  transition: var(--transition);
+}
+
+.qr-action {
+  border-color: rgba(6, 78, 59, 0.12);
+  color: var(--primary);
+}
+
+.active-session-panel {
+  border-radius: var(--radius-medium);
+}
+
+.session-table-illustration:not(.occupied):not(.billing) {
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.session-details > div {
+  color: var(--text-secondary);
+}
+
+.session-details small {
+  color: var(--text-primary);
+}
+
+.close-session-button {
+  border-radius: var(--radius-full);
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.table-quick-actions > a,
+.table-quick-actions > button {
+  border-radius: var(--radius-small);
+  background: var(--mint);
+  color: var(--primary);
+  transition: var(--transition);
+}
+
+.table-quick-actions > a:hover,
+.table-quick-actions > button:hover {
+  background: var(--light-green);
+  box-shadow: var(--shadow-small);
+}
+
+.table-qr-promo {
+  border-radius: var(--radius-medium);
+  box-shadow: var(--shadow-medium);
+}
+
+.qr-modal .modal-card {
+  border: var(--border);
+  border-radius: var(--radius-medium);
+  box-shadow: var(--shadow-medium);
+}
+
+.qr-modal .modal-card h3 {
+  color: var(--primary);
+  font-family: var(--heading-font);
+}
+
+.qr-modal .qr-url {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 520px) {
+  .tables-page-heading h1 {
+    font-size: 25px;
+  }
+
+  .tables-date {
+    border-radius: var(--radius-small);
+  }
+}

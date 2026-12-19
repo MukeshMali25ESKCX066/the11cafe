@@ -66,7 +66,16 @@ function notificationSummary(notification){
  if(notification.notification_type==='LOGIN_SECURITY_ALERT'){
   return `${payload.account_email||payload.account_name||'Staff account'} · ${payload.lockout_minutes||0}-minute lockout`;
  }
+ if(notification.notification_type==='ORDER_PAYMENT_REQUESTED'){
+  return `${payload.table_name||'Cafe'} · ${payload.method||payload.payment_method||'Payment'} · ${money(payload.amount??payload.total)}`;
+ }
  return `${payload.table_name||'Cafe'} · ${money(payload.grand_total??payload.total)}`;
+}
+function notificationSoundGroup(notification){
+ if(notification?.notification_type==='ORDER_PAYMENT_REQUESTED'){
+  return (notification.payload?.method||notification.payload?.payment_method)==='CASH'?'order':'payment';
+ }
+ return soundGroups[notification?.notification_type]||'order';
 }
 
 export default function NotificationCenter({api,userId,role}){
@@ -240,7 +249,7 @@ export default function NotificationCenter({api,userId,role}){
  const pending=sortPendingNotifications(notifications);
  const activeAction=notifications.find(notification=>Number(notification.id)===Number(activeId));
  const alertNotification=shouldPersist(activeAction)?activeAction:pending.find(shouldPersist);
- const alertGroup=alertNotification?.notification_type==='NEW_ORDER'?'order':alertNotification?'payment':null;
+ const alertGroup=alertNotification?notificationSoundGroup(alertNotification):null;
  const pendingCount=pending.length;
  const unreadCount=notifications.filter(row=>!row.read_at&&!row.resolved_at).length;
  const orderCount=pending.filter(row=>row.notification_type==='NEW_ORDER').length;
@@ -253,15 +262,19 @@ export default function NotificationCenter({api,userId,role}){
  const isPaymentNotification=['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED'].includes(notificationType);
  const isPaymentRequest=['UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED'].includes(notificationType);
  const isOrderPaymentRequest=notificationType==='ORDER_PAYMENT_REQUESTED';
+ const isCashOrderPayment=isOrderPaymentRequest&&(payload.method||payload.payment_method)==='CASH';
  const isAdmin=role==='ADMIN';
  const billTotal=Number(payload.grand_total||0);
  const paidAmount=Number(receivedAmount||0);
- const dueAmount=Math.max(0,Math.round((billTotal-paidAmount)*100)/100);
+ const outstandingAmount=Number(payload.amount_due??Math.max(0,billTotal-Number(payload.paid_amount||0)));
+ const dueAmount=Math.max(0,Math.round((outstandingAmount-paidAmount)*100)/100);
  const settlementAllowed=notificationType==='SESSION_END_REQUESTED'
   &&(
-   ['PAID','DUE','PARTIAL'].includes(payload.payment_status)
+   payload.payment_status==='PAID'
    ||(billTotal===0&&Number(payload.paid_amount||0)===0&&Number(payload.amount_due||0)===0)
   );
+ const khataAllowed=Number(payload.pending_orders||0)===0
+  &&Number(payload.pending_order_payments||0)===0;
 
  useEffect(()=>{
   if(!alertNotification||!alertGroup||!soundUnlocked||!soundSettings[alertGroup])return undefined;
@@ -366,7 +379,7 @@ export default function NotificationCenter({api,userId,role}){
  }
 
  function announce(notification){
-  const group=soundGroups[notification.notification_type]||'order';
+  const group=notificationSoundGroup(notification);
   if(group==='session'&&soundSettingsRef.current.session&&audioContext.current?.state==='running'){
    playTone(audioContext.current,group);
   }
@@ -500,8 +513,8 @@ export default function NotificationCenter({api,userId,role}){
   if(!selected||!payload.payment_request_id)return;
   const method=notificationType==='CASH_PAYMENT_REQUESTED'?'CASH':'UPI';
   if(!window.confirm(method==='CASH'
-   ?`Confirm ₹${billTotal.toFixed(2)} cash was physically received for ${payload.table_name}?`
-   :`Confirm you verified the actual UPI credit of ₹${billTotal.toFixed(2)} for ${payload.table_name}?`))return;
+   ?`Confirm ₹${outstandingAmount.toFixed(2)} cash was physically received for ${payload.table_name}?`
+   :`Confirm you verified the actual UPI credit of ₹${outstandingAmount.toFixed(2)} for ${payload.table_name}?`))return;
   setBusy(true);setError('');
   try{
    await api(`/admin/payments/${payload.payment_request_id}/verify`,{method:'POST'});
@@ -534,7 +547,9 @@ export default function NotificationCenter({api,userId,role}){
    :`Confirm you verified the actual UPI credit of ₹${Number(payload.amount||payload.total).toFixed(2)} for ${payload.table_name}?`))return;
   setBusy(true);setError('');
   try{
-   await api(`/admin/order-payments/${payload.order_payment_request_id}/verify`,{method:'POST'});
+   await api(`/admin/order-payments/${payload.order_payment_request_id}/verify`,{
+    method:'POST',body:JSON.stringify({estimated_minutes:eta})
+   });
    finishNotification(selected);
    await refreshNotifications();
   }catch(actionError){setError(actionError.message);}
@@ -543,6 +558,9 @@ export default function NotificationCenter({api,userId,role}){
 
  async function rejectOrderPayment(){
   if(!selected||!payload.order_payment_request_id||!isAdmin)return;
+  if(!window.confirm(isCashOrderPayment
+   ?`Reject the cash order for ${payload.table_name}?`
+   :`Reject this UPI payment and order for ${payload.table_name}?`))return;
   setBusy(true);setError('');
   try{
    await api(`/admin/order-payments/${payload.order_payment_request_id}/reject`,{
@@ -556,8 +574,8 @@ export default function NotificationCenter({api,userId,role}){
  }
 
  async function addDueToKhata(){
-  if(!selected||!payload.bill_id||!selectedKhataCustomer)return;
-  if(!Number.isFinite(paidAmount)||paidAmount<0||paidAmount>=billTotal){
+  if(!selected||!payload.bill_id||!selectedKhataCustomer||!khataAllowed)return;
+  if(!Number.isFinite(paidAmount)||paidAmount<0||paidAmount>=outstandingAmount){
    setError('Enter an amount received that is less than the bill total. Use payment verification for the full amount.');
    return;
   }
@@ -692,18 +710,18 @@ export default function NotificationCenter({api,userId,role}){
    </div>}
   </div>
   {modalOpen&&selected&&<div className={`notification-overlay${shouldPersist(selected)?' persistent':''}`} role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)closePopup();}}>
-   <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
+   <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}${isCashOrderPayment?' cash-order-alert':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
     <header className="notification-dialog-header">
      <div><span className="notification-eyebrow">{typeLabel[notificationType]||'Cafe notification'} · {pendingCount} pending</span><small>{new Date(selected.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}{selected.reminder_count>0?` · Reminder ${selected.reminder_count}/3`:''}</small></div>
      <button type="button" onClick={closePopup} aria-label={shouldPersist(selected)?'Hide alert; action remains pending':'Close notification'}>×</button>
     </header>
     {shouldPersist(selected)&&<div className={`notification-persistent-banner ${notificationType==='NEW_ORDER'?'order':'payment'}`} role="alert" aria-live="assertive">
-     <span>{notificationType==='NEW_ORDER'?'Order needs an action':'Payment needs verification'}</span>
+     <span>{notificationType==='NEW_ORDER'?'Order needs an action':isCashOrderPayment?'Cash order needs confirmation':'Payment needs verification'}</span>
      <small>{soundSettings[alertGroup]?'Alert repeats every 8 seconds until you act.':'Sound alerts are muted in settings.'}</small>
      {!soundUnlocked&&<button type="button" onClick={()=>enableAlerts()}>Enable notification sound</button>}
     </div>}
     <h1 id="notification-title">
-     {isSecurityAlert?'Repeated Login Attempts Detected':notificationType==='NEW_ORDER'?'New Order Received!':notificationType==='SESSION_END_REQUESTED'?'Session Ready to Close':notificationType==='CASH_PAYMENT_REQUESTED'?'Cash Payment Pending':notificationType==='UPI_PAYMENT_REQUESTED'?'Verify UPI Payment':isOrderPaymentRequest?'Order Payment Verification':'Customer Requested Bill'}
+     {isSecurityAlert?'Repeated Login Attempts Detected':notificationType==='NEW_ORDER'?'New Order Received!':notificationType==='SESSION_END_REQUESTED'?'Session Ready to Close':notificationType==='CASH_PAYMENT_REQUESTED'?'Cash Payment Pending':notificationType==='UPI_PAYMENT_REQUESTED'?'Verify UPI Payment':isCashOrderPayment?'Cash Order Confirmation':isOrderPaymentRequest?'UPI Order Payment Verification':'Customer Requested Bill'}
     </h1>
     {!isSecurityAlert&&<p className="notification-table-label">Table <strong>{payload.table_name||'—'}</strong>{payload.slip_no?<> · Slip <strong>{String(payload.slip_no).padStart(2,'0')}</strong></>:payload.session_id?<> · Session <strong>{payload.session_id}</strong></>:<> · Active Session</>}</p>}
     {isSecurityAlert?<div className="notification-details notification-security-details">
@@ -738,11 +756,13 @@ export default function NotificationCenter({api,userId,role}){
      </div>)}
      <div className="notification-bill-lines"><span>Subtotal <b>{money(payload.subtotal)}</b></span><span>Tax / Charges <b>{money(payload.tax_amount)}</b></span>{Number(payload.discount)>0&&<span>Discount <b>−{money(payload.discount)}</b></span>}</div>
      <div className="notification-total"><span>Grand Total</span><strong>{money(billTotal)}</strong></div>
+     <div className="notification-total"><span>Amount due to verify</span><strong>{money(outstandingAmount)}</strong></div>
+     {!khataAllowed&&<p className="notification-payment-warning">Complete all pending orders and order payments before verifying or transferring the final bill.</p>}
      <p className="notification-payment-method">Payment selected: <strong>{payload.payment_method||'Not selected'}</strong></p>
      {notificationType==='UPI_PAYMENT_REQUESTED'&&<p className="notification-payment-method">Customer UPI reference: <strong>{payload.customer_reference||'Not submitted'}</strong></p>}
      {isPaymentRequest&&<div className="notification-payment-actions">
       <label>Amount received · enter the verified amount for partial payment
-       <span><b>₹</b><input inputMode="decimal" type="number" min="0" max={billTotal} step="0.01" value={receivedAmount} onChange={event=>setReceivedAmount(event.target.value)}/></span>
+      <span><b>₹</b><input inputMode="decimal" type="number" min="0" max={outstandingAmount} step="0.01" value={receivedAmount} onChange={event=>setReceivedAmount(event.target.value)}/></span>
       </label>
       <small>{dueAmount>0?`${money(dueAmount)} will remain due if transferred to Khata.`:'Full bill amount entered.'}</small>
       <label className="notification-reason">Rejection reason <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Optional reason for customer"/></label>
@@ -772,15 +792,22 @@ export default function NotificationCenter({api,userId,role}){
       </button>
      </div>}
     </div>:isOrderPaymentRequest?<div className="notification-details">
-     <h2>Payment Verification · Order Held</h2>
+     <h2>{isCashOrderPayment?'Cash Order Held':'UPI Payment Verification · Order Held'}</h2>
+     {payload.order_number&&<p className="notification-payment-method">Order number: <strong>{payload.order_number}</strong></p>}
      {(payload.items||[]).map((item,index)=><div className="notification-item" key={`${item.item_name}-${index}`}>
       <span><strong>{item.item_name}</strong><small>{item.quantity} × {money(item.unit_price)}</small></span><b>{money(item.line_total)}</b>
      </div>)}
      <div className="notification-total"><span>Amount to verify</span><strong>{money(payload.amount??payload.total)}</strong></div>
      <p className="notification-payment-method">Payment method: <strong>{payload.method||payload.payment_method}</strong></p>
+     <p className="notification-payment-method">Payment status: <strong>{payload.status||'Pending'}</strong></p>
      {payload.customer_reference&&<p className="notification-payment-method">UPI transaction ID / UTR: <strong>{payload.customer_reference}</strong></p>}
      {proofUrl?<a className="notification-proof-link" href={proofUrl} target="_blank" rel="noreferrer"><img src={proofUrl} alt="Customer payment proof"/><span>Open uploaded payment proof</span></a>:payload.proof_id?<p className="notification-payment-method">Loading uploaded payment proof…</p>:null}
      <p className="notification-payment-warning">Customer-provided UTR and screenshot are only evidence. Verify the actual credit in the bank/UPI account before approval. The kitchen order is created only after you approve.</p>
+     <label className="notification-eta">Preparation time
+      <select value={eta} onChange={event=>setEta(Number(event.target.value))}>
+       {[5,10,15,20,25,30,45,60].map(minutes=><option key={minutes} value={minutes}>{minutes} minutes</option>)}
+      </select>
+     </label>
      <label className="notification-reason">Rejection reason <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Optional reason for customer"/></label>
      {!isAdmin&&<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>}
     </div>:<div className="notification-details notification-session-details">
@@ -800,17 +827,17 @@ export default function NotificationCenter({api,userId,role}){
       <button className="notification-reject" type="button" disabled={busy||!reason.trim()} onClick={()=>updateOrder('CANCELLED')}>Reject Order</button>
       <button className="notification-accept" type="button" disabled={busy} onClick={()=>updateOrder('ACCEPTED')}>{busy?'Please wait…':'Accept Order'}</button>
      </>:isPaymentNotification?<>
-      {isPaymentRequest&&<button className="notification-accept" type="button" disabled={busy||Number(receivedAmount)!==billTotal} onClick={verifyPayment}>
+      {isPaymentRequest&&<button className="notification-accept" type="button" disabled={busy||Number(receivedAmount)!==outstandingAmount} onClick={verifyPayment}>
        {busy?'Please wait…':notificationType==='CASH_PAYMENT_REQUESTED'?'Confirm Cash Received':'Verify UPI Payment'}
       </button>}
        {isPaymentRequest&&<button className="notification-reject" type="button" disabled={busy} onClick={rejectPayment}>{busy?'Please wait…':'Reject Payment'}</button>}
-      {payload.bill_id&&<button className="notification-khata-open" type="button" disabled={busy} onClick={()=>{setKhataOpen(open=>!open);setSelectedKhataCustomer(null);setKhataSearch('');setCreatingCustomer(false);setReceivedAmount('0');}}>
+      {payload.bill_id&&khataAllowed&&<button className="notification-khata-open" type="button" disabled={busy} onClick={()=>{setKhataOpen(open=>!open);setSelectedKhataCustomer(null);setKhataSearch('');setCreatingCustomer(false);setReceivedAmount('0');}}>
        {khataOpen?'Hide Khata':'Due Payment · Add to Khata'}
       </button>}
       {!isPaymentRequest&&<button className="notification-open-bill" type="button" onClick={openBilling}>Open Bill & Verify</button>}
      </>:isOrderPaymentRequest&&!selected.resolved_at&&isAdmin?<>
-      <button className="notification-reject" type="button" disabled={busy} onClick={rejectOrderPayment}>{busy?'Please wait…':'Reject Payment'}</button>
-      <button className="notification-accept" type="button" disabled={busy} onClick={verifyOrderPayment}>{busy?'Please wait…':'Verify & Place Order'}</button>
+      <button className="notification-reject" type="button" disabled={busy} onClick={rejectOrderPayment}>{busy?'Please wait…':isCashOrderPayment?'Reject Order':'Reject Payment & Order'}</button>
+      <button className="notification-accept" type="button" disabled={busy} onClick={verifyOrderPayment}>{busy?'Please wait…':isCashOrderPayment?'Cash Received & Accept Order':'Verify Payment & Accept Order'}</button>
       </>:isOrderPaymentRequest?<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>:<>
       <button className="notification-accept" type="button" disabled={busy||!settlementAllowed} onClick={closeSession}>{busy?'Please wait…':'End Table Session'}</button>
      </>}

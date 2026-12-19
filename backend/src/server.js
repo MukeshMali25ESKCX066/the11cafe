@@ -14,8 +14,10 @@ import rateLimit from 'express-rate-limit';
 import {Server as SocketServer} from 'socket.io';
 import { pool } from './db.js';
 import {computeOrderProgress, getProgressMilestones} from './order-tracking.js';
+import {getSessionClosureReadiness} from './session-lifecycle.js';
 import {allocateCustomerPayment, normalizeMobile} from './customer-ledger.js';
 import {createUpiLink, validUpiReference, validUpiVpa} from './upi-payment.js';
+import {registerOrderHistoryRoutes} from './order-history.js';
 import {normalizeMenuItemIds} from './menu-domain.js';
 import {
  MAX_NOTIFICATION_REMINDERS,
@@ -110,7 +112,7 @@ io.on('connection',socket=>{
      FROM customer_sessions s WHERE s.session_code=?`,
     [clientToken,sessionCode]
    );
-   if(!session||(session.status==='CLOSED'&&!Number(session.registered))){
+   if(!session||session.status==='CLOSED'){
     acknowledgeIfPossible({error:'Customer session is not available'});
     return;
    }
@@ -202,6 +204,7 @@ const khataStaff = [...staff,(req,res,next)=>{
  if(!Number.isSafeInteger(cafeId)||cafeId<1)return res.status(403).json({error:'Cafe access is not configured for this account'});
  next();
 }];
+registerOrderHistoryRoutes(app,pool,staff);
 const money = n => Math.round(Number(n)*100)/100;
 const customerCafeId = user => Number(user?.cafe_id);
 async function getCafeUpiConfig(executor,cafeId){
@@ -317,7 +320,7 @@ function parseOrderPaymentItems(value){
  if(!Array.isArray(items)||!items.length)throw new Error('The saved order items are invalid');
  return items;
 }
-async function createVerifiedOrder(connection,request,table,actorId){
+async function createVerifiedOrder(connection,request,actorId,estimatedMinutes){
  const items=parseOrderPaymentItems(request.items);
  const total=money(items.reduce((sum,item)=>sum+Number(item.line_total),0));
  if(total<=0||total!==money(request.amount))throw new Error('The saved payment amount does not match the order');
@@ -327,10 +330,11 @@ async function createVerifiedOrder(connection,request,table,actorId){
   'SELECT COALESCE(MAX(slip_no),0)+1 slip_no FROM orders WHERE session_id=?',
   [request.session_id]
  );
- const orderNumber=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+ const orderNumber=request.order_number||`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
  const [created]=await connection.query(
-  'INSERT INTO orders(session_id,order_number,slip_no,client_request_id) VALUES(?,?,?,?)',
-  [request.session_id,orderNumber,slip.slip_no,request.client_request_id]
+  `INSERT INTO orders(session_id,order_number,slip_no,client_request_id,status,estimated_minutes,accepted_at,estimated_ready_at)
+   VALUES(?,?,?,?,'ACCEPTED',?,NOW(),TIMESTAMPADD(MINUTE,?,NOW()))`,
+  [request.session_id,orderNumber,slip.slip_no,request.client_request_id,estimatedMinutes,estimatedMinutes]
  );
  const itemIds=[...new Set(items.map(item=>Number(item.menu_item_id)).filter(Number.isSafeInteger))];
  const [availableItems]=itemIds.length
@@ -346,13 +350,14 @@ async function createVerifiedOrder(connection,request,table,actorId){
   }
   const menuItemId=existingItemIds.has(Number(item.menu_item_id))?Number(item.menu_item_id):null;
   await connection.query(
-   'INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)',
-   [created.insertId,menuItemId,String(item.item_name).slice(0,150),unitPrice,quantity,lineTotal]
+   'INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total,category_name_snapshot) VALUES(?,?,?,?,?,?,?)',
+   [created.insertId,menuItemId,String(item.item_name).slice(0,150),unitPrice,quantity,lineTotal,
+    typeof item.category_name==='string'?item.category_name.slice(0,100):null]
   );
  }
  await connection.query(
   `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type,changed_by)
-   VALUES(?,'ORDER_PLACED',NULL,'NEW','STAFF',?)`,
+   VALUES(?,'ORDER_ACCEPTED',NULL,'ACCEPTED','STAFF',?)`,
   [created.insertId,actorId]
  );
  const [[billTotal]]=await connection.query(
@@ -368,57 +373,95 @@ async function createVerifiedOrder(connection,request,table,actorId){
    WHERE session_id=?`,
   [billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,request.session_id]
  );
- const notification=await createStaffNotification(connection,{
-  cafeId:Number(request.cafe_id),
-  eventKey:`ORDER:${created.insertId}`,
-  type:'NEW_ORDER',
-  orderId:Number(created.insertId),
-  sessionId:Number(request.session_id),
-  payload:{
-   order_id:Number(created.insertId),
-   session_id:Number(request.session_id),
-   table_name:table.table_name,
-   slip_no:Number(slip.slip_no),
-   status:'NEW',
-   total,
-   items:items.map(item=>({
-    item_name:String(item.item_name),
-    quantity:Number(item.quantity),
-    unit_price:Number(item.unit_price),
-    line_total:Number(item.line_total)
-   }))
-  }
- });
- return {orderId:Number(created.insertId),orderNumber,slipNo:Number(slip.slip_no),total,notification};
+ return {orderId:Number(created.insertId),orderNumber,slipNo:Number(slip.slip_no),total};
 }
-async function createSessionEndNotification(connection,sessionId){
- const [[bill]]=await connection.query(
-  `SELECT b.id bill_id,b.cafe_id,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,b.customer_id,
-   t.table_name,c.customer_name,
-   (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status<>'CANCELLED') order_count
+async function getSessionClosureState(connection,sessionId){
+ const [[session]]=await connection.query(
+  `SELECT s.id,s.session_code,s.status session_status,s.started_at,s.final_bill_requested_at,s.ended_at,
+   s.closure_source,s.closure_reason,b.id bill_id,b.cafe_id,b.subtotal,b.tax_amount,b.discount,
+   b.grand_total,b.paid_amount,b.amount_due,b.payment_status,t.table_name
    FROM customer_sessions s JOIN bills b ON b.session_id=s.id
-   JOIN cafe_tables t ON t.id=s.table_id LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
-   WHERE s.id=?`,
+   JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=? FOR UPDATE`,
   [sessionId]
  );
- if(!bill)throw new Error('Could not load the settled session details');
- return createStaffNotification(connection,{
-  cafeId:Number(bill.cafe_id),
-  eventKey:`SESSION_END:${sessionId}`,
-  type:'SESSION_END_REQUESTED',
-  sessionId:Number(sessionId),
-  payload:{
-   session_id:Number(sessionId),
-   bill_id:Number(bill.bill_id),
-   table_name:bill.table_name,
-   customer_name:bill.customer_name,
-   order_count:Number(bill.order_count),
-   grand_total:Number(bill.grand_total),
-   paid_amount:Number(bill.paid_amount),
-   amount_due:Number(bill.amount_due),
-   payment_status:bill.payment_status
-  }
+ if(!session)return null;
+ const [[counts]]=await connection.query(
+  `SELECT
+   (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
+   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_order_payments,
+   (SELECT COUNT(*) FROM payment_requests p JOIN bills b ON b.session_id=p.session_id
+    WHERE p.session_id=? AND (p.status IN ('REQUESTED','PROOF_UPLOADED')
+     OR (p.status='AWAITING_METHOD' AND b.amount_due>0))) pending_payment_requests`,
+  [sessionId,sessionId,sessionId]
+ );
+ const readiness=getSessionClosureReadiness({
+  sessionStatus:session.session_status,
+  finalBillRequestedAt:session.final_bill_requested_at
+   ||(session.session_status==='PAYMENT_REQUESTED'?session.started_at:null),
+  pendingOrders:counts.pending_orders,
+  pendingOrderPayments:counts.pending_order_payments,
+  pendingPaymentRequests:counts.pending_payment_requests,
+  grandTotal:session.grand_total,
+  paidAmount:session.paid_amount,
+  amountDue:session.amount_due
  });
+ return {session,readiness};
+}
+async function closeSessionIfEligible(connection,sessionId,{source='AUTO',closedBy=null,reason=null}={}){
+ const state=await getSessionClosureState(connection,sessionId);
+ if(!state)return {closed:false,notFound:true};
+ if(state.session.session_status==='CLOSED')return {closed:false,duplicate:true,readiness:state.readiness};
+ const canClose=source==='AUTO'
+  ?state.readiness.autoCloseEligible
+  :state.readiness.eligible;
+ if(!canClose)return {closed:false,readiness:state.readiness};
+ const billSnapshot={
+  bill_id:Number(state.session.bill_id),
+  subtotal:Number(state.session.subtotal),
+  tax_amount:Number(state.session.tax_amount),
+  discount:Number(state.session.discount),
+  grand_total:Number(state.session.grand_total),
+  paid_amount:Number(state.session.paid_amount),
+  amount_due:Number(state.session.amount_due),
+  payment_status:state.session.payment_status,
+  pending_orders:state.readiness.pendingOrders,
+  pending_order_payments:state.readiness.pendingOrderPayments,
+  pending_payment_requests:state.readiness.pendingPaymentRequests
+ };
+ const closureReason=String(reason||'').trim().slice(0,255)
+  ||(source==='AUTO'?'All orders and payments are settled.':null);
+ const [updated]=await connection.query(
+  `UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=?,closure_source=?,
+   closure_reason=?,final_bill_snapshot=? WHERE id=? AND status<>'CLOSED'`,
+  [closedBy,source,closureReason,JSON.stringify(billSnapshot),sessionId]
+ );
+ if(!updated.affectedRows)return {closed:false,duplicate:true,readiness:state.readiness};
+ const notifications=await resolveStaffNotifications(connection,{
+  cafeId:Number(state.session.cafe_id),
+  sessionId:Number(sessionId),
+  types:['NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED',
+   'ORDER_PAYMENT_REQUESTED','SESSION_END_REQUESTED']
+ });
+ return {
+  closed:true,
+  sessionId:Number(sessionId),
+  sessionCode:state.session.session_code,
+  cafeId:Number(state.session.cafe_id),
+  tableName:state.session.table_name,
+  closureSource:source,
+  notifications
+ };
+}
+function publishSessionClosure(closure){
+ if(!closure?.closed)return;
+ publishNotificationChanges('notification:resolved',closure.notifications);
+ const payload={
+  session_id:closure.sessionId,
+  table_name:closure.tableName,
+  closure_source:closure.closureSource
+ };
+ io.to(`staff:${closure.cafeId}`).emit('session:ended',payload);
+ io.to(`customer-session:${closure.sessionId}`).emit('session:ended',payload);
 }
 async function dispatchDueNotificationReminders(){
  const [due]=await pool.query(
@@ -447,7 +490,7 @@ async function dispatchDueNotificationReminders(){
 }
 async function getSessionBillSnapshot(executor,sessionId,paymentMethod=null){
  const [[bill]]=await executor.query(
-  'SELECT id,cafe_id,subtotal,tax_amount,discount,grand_total,payment_method FROM bills WHERE session_id=?',
+  'SELECT id,cafe_id,subtotal,tax_amount,discount,grand_total,paid_amount,amount_due,payment_status,payment_method FROM bills WHERE session_id=?',
   [sessionId]
  );
  const [[table]]=await executor.query(
@@ -485,6 +528,9 @@ async function getSessionBillSnapshot(executor,sessionId,paymentMethod=null){
    tax_amount:Number(bill.tax_amount),
    discount:Number(bill.discount),
    grand_total:Number(bill.grand_total),
+   paid_amount:Number(bill.paid_amount),
+   amount_due:Number(bill.amount_due),
+   payment_status:bill.payment_status,
    payment_method:paymentMethod||bill.payment_method||null,
    slips:[...slips.values()]
   }
@@ -529,11 +575,15 @@ async function prepareFinalBill(connection,sessionId){
  const gstRate=await configuredGstRate(connection);
  const subtotal=Number(bill.subtotal),discount=Number(bill.discount||0);
  const tax=money(subtotal*gstRate/100),total=money(Math.max(0,subtotal+tax-discount));
+ const amountDue=money(Math.max(0,total-Number(bill.paid_amount||0)));
+ const paymentStatus=Number(bill.paid_amount||0)>=total?'PAID':Number(bill.paid_amount||0)>0?'PARTIAL':'UNPAID';
  await connection.query(
-  'UPDATE bills SET tax_amount=?,grand_total=?,amount_due=GREATEST(?-paid_amount,0) WHERE session_id=?',
-  [tax,total,total,sessionId]
+  `UPDATE bills SET tax_amount=?,grand_total=?,amount_due=GREATEST(?-paid_amount,0),
+   payment_status=CASE WHEN paid_amount>=? THEN 'PAID' WHEN paid_amount>0 THEN 'PARTIAL' ELSE 'UNPAID' END
+   WHERE session_id=?`,
+  [tax,total,total,total,sessionId]
  );
- return {...bill,subtotal,tax_amount:tax,discount,grand_total:total};
+ return {...bill,subtotal,tax_amount:tax,discount,grand_total:total,amount_due:amountDue,payment_status:paymentStatus};
 }
 
 async function writeSecurityEvent(executor,req,userId,eventType){
@@ -1366,6 +1416,7 @@ app.patch('/api/users/:id',...admin,async(req,res)=>{
 // Tables and QR
 app.get('/api/tables',...staff,async(_,res)=>{
  const [rows]=await pool.query(`SELECT t.id,t.table_name,t.area,t.qr_token,t.active,s.id session_id,s.status session_status,s.started_at session_started_at,
+ s.final_bill_requested_at,
  COALESCE(b.grand_total,0) grand_total,COALESCE(b.payment_status,'UNPAID') payment_status
  FROM cafe_tables t LEFT JOIN customer_sessions s ON s.table_id=t.id AND s.status<>'CLOSED'
  LEFT JOIN bills b ON b.session_id=s.id ORDER BY t.id`);
@@ -1413,14 +1464,21 @@ app.get('/api/customer/:token',async(req,res)=>{
    paymentRequest={id:request.id,method:request.method,status:request.status,reference:request.reference,customer_reference:request.customer_reference};
    if(request.method==='UPI'&&['REQUESTED','PROOF_UPLOADED'].includes(request.status)&&upiConfigured){
     try{
-     const uri=createUpiLink(request.reference,bill[0].grand_total,t[0].table_name,upiConfig);
+     const uri=createUpiLink(request.reference,bill[0].amount_due,t[0].table_name,upiConfig);
      if(upiConfig.app_enabled)upiLink=uri;
      if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
     }
     catch(error){console.error('UPI payment instructions unavailable:',error.message);}
    }
   }
-  res.json({table:t[0],session:{id:session.id,code:session.session_code,status:session.status},menu:items,bill:bill[0],
+  res.json({table:t[0],session:{
+   id:session.id,
+   code:session.session_code,
+   status:session.status,
+   final_bill_requested_at:session.final_bill_requested_at,
+   closure_source:session.closure_source,
+   closure_reason:session.closure_reason
+  },menu:items,bill:bill[0],
    payment_request:paymentRequest,upi_enabled:upiConfig.upi_enabled,upi_configured:upiConfigured,upi_link:upiLink,upi_qr:upiQr,
    upi_payee_name:upiConfig.payee_name,upi_qr_enabled:upiConfig.qr_enabled,upi_app_enabled:upiConfig.app_enabled,
    upi_dynamic_amount:upiConfig.dynamic_amount,cash_enabled:upiConfig.cash_enabled});
@@ -1456,11 +1514,11 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
   );
   if(!table){await conn.rollback();transaction=false;return res.status(404).json({error:'Invalid table QR'});}
   const [[session]]=await conn.query(
-   'SELECT id,status FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',
+   'SELECT id,status,final_bill_requested_at FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',
    [table.id,session_code]
   );
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'This customer session is closed'});}
-  if(session.status!=='ACTIVE'){
+  if(session.status!=='ACTIVE'||session.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This table session is not accepting orders'});
   }
   const config=await getCafeUpiConfig(conn,table.cafe_id);
@@ -1472,7 +1530,9 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
   }
   const ids=normalizedItems.map(item=>item.menu_item_id);
   const [menu]=await conn.query(
-   `SELECT id,name,price FROM menu_items WHERE available=1 AND id IN (${ids.map(()=>'?').join(',')})`,
+   `SELECT mi.id,mi.name,mi.price,mc.name category_name
+    FROM menu_items mi LEFT JOIN menu_categories mc ON mc.id=mi.category_id
+    WHERE mi.available=1 AND mi.id IN (${ids.map(()=>'?').join(',')})`,
    ids
   );
   if(menu.length!==ids.length){
@@ -1484,6 +1544,7 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
    return {
     menu_item_id:item.menu_item_id,
     item_name:String(product.name),
+    category_name:product.category_name||null,
     unit_price:unitPrice,
     quantity:item.quantity,
     line_total:money(unitPrice*item.quantity)
@@ -1504,10 +1565,11 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
    }
   }else{
    const reference=crypto.randomUUID();
+   const orderNumber=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
    const [created]=await conn.query(
-    `INSERT INTO order_payment_requests(cafe_id,session_id,client_token,client_request_id,request_hash,method,status,reference,amount,items,submitted_at)
-     VALUES(?,?,?,?,?,?,?, ?,?,?,IF(?='CASH',NOW(),NULL))`,
-    [table.cafe_id,session.id,client_token,client_request_id,requestHash,method,method==='CASH'?'SUBMITTED':'PENDING',reference,amount,JSON.stringify(snapshot),method]
+    `INSERT INTO order_payment_requests(cafe_id,session_id,client_token,client_request_id,request_hash,method,status,reference,amount,items,order_number,submitted_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,IF(?='CASH',NOW(),NULL))`,
+    [table.cafe_id,session.id,client_token,client_request_id,requestHash,method,method==='CASH'?'CASH_PENDING':'PENDING',reference,amount,JSON.stringify(snapshot),orderNumber,method]
    );
    [[request]]=await conn.query('SELECT * FROM order_payment_requests WHERE id=?',[created.insertId]);
    if(method==='CASH'){
@@ -1519,11 +1581,12 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
      orderPaymentRequestId:Number(created.insertId),
      payload:{
       order_payment_request_id:Number(created.insertId),
+      order_number:orderNumber,
       session_id:Number(session.id),
       table_name:table.table_name,
       method,
       payment_method:method,
-      status:'SUBMITTED',
+      status:'CASH_PENDING',
       amount,
       total:amount,
       items:snapshot,
@@ -1531,6 +1594,10 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
      }
     });
    }
+  }
+  if(!request.order_number){
+   request.order_number=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+   await conn.query('UPDATE order_payment_requests SET order_number=? WHERE id=? AND order_number IS NULL',[request.order_number,request.id]);
   }
   let upiLink=null,upiQr=null;
   if(request.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(request.status)){
@@ -1545,6 +1612,7 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
    method:request.method,
    status:request.status,
    amount:Number(request.amount),
+   order_number:request.order_number,
    reference:request.reference,
    customer_reference:request.customer_reference,
    items:typeof request.items==='string'?JSON.parse(request.items):request.items,
@@ -1584,7 +1652,7 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
  try{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
-   `SELECT p.*,s.status session_status,t.table_name
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,t.table_name
     FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
     JOIN cafe_tables t ON t.id=s.table_id
     WHERE p.id=? AND s.session_code=? AND p.client_token=? FOR UPDATE`,
@@ -1599,7 +1667,7 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
    await conn.commit();transaction=false;
    return res.json({ok:true,status:request.status,duplicate:true});
   }
-  if(request.status!=='PENDING'||request.session_status!=='ACTIVE'){
+  if(request.status!=='PENDING'||request.session_status!=='ACTIVE'||request.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This order payment cannot be submitted now'});
   }
   let proofId=null;
@@ -1624,6 +1692,7 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
    orderPaymentRequestId:Number(request.id),
    payload:{
     order_payment_request_id:Number(request.id),
+    order_number:request.order_number,
     session_id:Number(request.session_id),
     table_name:request.table_name,
     method:'UPI',
@@ -1650,7 +1719,9 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
  }
 });
 app.get('/api/customer/session/:code',async(req,res)=>{
- const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,t.table_name,t.cafe_id,b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,b.paid_at,
+ const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,s.final_bill_requested_at,s.ended_at,s.closure_source,s.closure_reason,
+ t.table_name,b.cafe_id,
+ b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,b.paid_at,
  pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference payment_reference,pr.customer_reference
  FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
  LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
@@ -1658,8 +1729,8 @@ app.get('/api/customer/session/:code',async(req,res)=>{
  if(!s.length)return res.status(404).json({error:'Session not found'});
  const clientToken=String(req.query.client_token||'');
  const [registered]=clientToken ? await pool.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[s[0].id,clientToken]) : [[]];
- if(s[0].status==='CLOSED'&&!registered.length)return res.status(410).json({error:'This customer session is closed'});
- const [orders]=s[0].status!=='CLOSED'||registered.length ? await pool.query(
+ if(s[0].status==='CLOSED')return res.status(410).json({error:'This customer session is closed'});
+ const [orders]=await pool.query(
   `SELECT o.id,o.order_number,o.slip_no,o.status,o.created_at,o.estimated_minutes,
    o.cancel_reason,o.total_paused_seconds,
    UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
@@ -1670,16 +1741,16 @@ app.get('/api/customer/session/:code',async(req,res)=>{
    FROM orders o JOIN order_items oi ON oi.order_id=o.id
    WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,
   [s[0].id]
- ) : [[]];
+ );
  for(const row of orders){
   Object.assign(row,computeOrderProgress(row,Number(row.server_now_ms),orderProgressMilestones));
  }
  const upiConfig=await getCafeUpiConfig(pool,s[0].cafe_id);
  const upiConfigured=upiConfig.upi_enabled&&validUpiVpa(upiConfig.upi_id);
  let upiLink=null,upiQr=null;
- if(s[0].status!=='CLOSED'&&s[0].payment_status==='UNPAID'&&s[0].requested_method==='UPI'
+ if(s[0].status!=='CLOSED'&&Number(s[0].amount_due)>0&&s[0].requested_method==='UPI'
     &&['REQUESTED','PROOF_UPLOADED'].includes(s[0].payment_request_status)&&upiConfigured){
-  const uri=createUpiLink(s[0].payment_reference,s[0].grand_total,s[0].table_name,upiConfig);
+  const uri=createUpiLink(s[0].payment_reference,s[0].amount_due,s[0].table_name,upiConfig);
   if(upiConfig.app_enabled)upiLink=uri;
   if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
  }
@@ -1706,6 +1777,16 @@ app.get('/api/customer/session/:code',async(req,res)=>{
    upi_qr:orderUpiQr
   });
  }
+ const [[sessionCounts]]=await pool.query(
+  `SELECT
+   (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
+   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_order_payments,
+   (SELECT COUNT(*) FROM payment_requests WHERE session_id=? AND status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')) pending_payment_requests`,
+  [s[0].id,s[0].id,s[0].id]
+ );
+ s[0].pending_orders=Number(sessionCounts.pending_orders);
+ s[0].pending_order_payments=Number(sessionCounts.pending_order_payments);
+ s[0].pending_payment_requests=Number(sessionCounts.pending_payment_requests);
  res.json({session:s[0],orders,client_ordered:registered.length>0,progress_milestones:orderProgressMilestones,upi_link:upiLink,upi_qr:upiQr,
   order_payment_requests:orderPayments,
   upi_enabled:upiConfig.upi_enabled,upi_configured:upiConfigured,upi_payee_name:upiConfig.payee_name,upi_qr_enabled:upiConfig.qr_enabled,
@@ -1720,7 +1801,10 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
  try{
   await conn.beginTransaction();
   transaction=true;
-  const [sessions]=await conn.query('SELECT id,status FROM customer_sessions WHERE session_code=? LIMIT 1 FOR UPDATE',[req.params.code]);
+  const [sessions]=await conn.query(
+   'SELECT id,status,final_bill_requested_at FROM customer_sessions WHERE session_code=? LIMIT 1 FOR UPDATE',
+   [req.params.code]
+  );
   if(!sessions.length){await conn.rollback();transaction=false;return res.status(404).json({error:'Session not found'});}
   const session=sessions[0];
   const [clients]=await conn.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[session.id,clientToken]);
@@ -1728,19 +1812,76 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
   if(session.status!=='ACTIVE'&&session.status!=='PAYMENT_REQUESTED'){
    await conn.rollback();transaction=false;return res.status(400).json({error:'Session is not active'});
   }
-  const bill=session.status==='ACTIVE'
-   ? await prepareFinalBill(conn,session.id)
-   : (await conn.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[session.id]))[0][0];
+  const [[pendingOrderPayments]]=await conn.query(
+   `SELECT COUNT(*) pending_count FROM order_payment_requests
+    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')`,
+   [session.id]
+  );
+  if(Number(pendingOrderPayments.pending_count)>0){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:'Finish or resolve the pending order payment before requesting the final bill.',
+    pending_order_payments:Number(pendingOrderPayments.pending_count)
+   });
+  }
+  const bill=await prepareFinalBill(conn,session.id);
   if(!bill){await conn.rollback();transaction=false;return res.status(404).json({error:'Bill not found for this session'});}
   if(bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
-  if(Number(bill.grand_total)===0){
-   await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[session.id]);
-   const notification=await createSessionEndNotification(conn,session.id);
+  const [[orderState]]=await conn.query(
+   `SELECT COUNT(*) pending_orders FROM orders
+    WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')`,
+   [session.id]
+  );
+  const firstFinalBillRequest=!session.final_bill_requested_at;
+  await conn.query(
+   'UPDATE customer_sessions SET final_bill_requested_at=COALESCE(final_bill_requested_at,NOW()) WHERE id=?',
+   [session.id]
+  );
+  if(Number(orderState.pending_orders)>0){
+   let notification=null;
+   if(firstFinalBillRequest){
+    const snapshot=await getSessionBillSnapshot(conn,session.id);
+    notification=await createStaffNotification(conn,{
+     cafeId:snapshot.cafeId,
+     eventKey:`BILL:${session.id}`,
+     type:'BILL_REQUESTED',
+     sessionId:Number(session.id),
+     payload:{...snapshot.payload,requested_at:new Date().toISOString(),
+      pending_orders:Number(orderState.pending_orders),pending_order_payments:0}
+    });
+   }
    await conn.commit();transaction=false;
    publishStaffNotification(notification);
-   return res.json({ok:true,message:'No payment is due. The cafe can close this session.',total:0});
+   io.to(`customer-session:${Number(session.id)}`).emit('session:final_bill_requested',{
+    session_id:Number(session.id),
+    pending_orders:Number(orderState.pending_orders)
+   });
+   return res.json({
+    ok:true,
+    pending:true,
+    message:'Final bill requested. The session remains active until all orders are served.',
+    pending_orders:Number(orderState.pending_orders),
+    pending_order_payments:0,
+    amount_due:Number(bill.amount_due),
+    total:Number(bill.grand_total)
+   });
   }
-  let [[paymentRequest]]=await conn.query('SELECT id,reference,status FROM payment_requests WHERE session_id=? FOR UPDATE',[session.id]);
+  if(Number(bill.amount_due)<=0){
+   const closure=await closeSessionIfEligible(conn,session.id,{source:'AUTO'});
+   await conn.commit();transaction=false;
+   publishSessionClosure(closure);
+   return res.json({
+    ok:true,
+    closed:closure.closed,
+    message:closure.closed?'Your table session is complete. Thank you for visiting!':'Final bill requested.',
+    total:Number(bill.grand_total),
+    amount_due:0
+   });
+  }
+  let [[paymentRequest]]=await conn.query(
+   'SELECT id,reference,status FROM payment_requests WHERE session_id=? FOR UPDATE',
+   [session.id]
+  );
   if(!paymentRequest){
    const reference=crypto.randomUUID();
    const [result]=await conn.query(
@@ -1749,9 +1890,8 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
    );
    paymentRequest={id:result.insertId,reference,status:'AWAITING_METHOD'};
   }
-  await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[session.id]);
   let notification=null;
-  if(session.status==='ACTIVE'){
+  if(firstFinalBillRequest){
    const billSnapshot=await getSessionBillSnapshot(conn,session.id);
    notification=await createStaffNotification(conn,{
     cafeId:billSnapshot.cafeId,
@@ -1765,7 +1905,18 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
   await conn.commit();
   transaction=false;
   publishStaffNotification(notification);
-  res.json({ok:true,message:'Final bill requested',payment_request_id:paymentRequest.id,total:bill.grand_total});
+  io.to(`customer-session:${Number(session.id)}`).emit('session:final_bill_requested',{
+   session_id:Number(session.id),
+   pending_orders:0,
+   amount_due:Number(bill.amount_due)
+  });
+  res.json({
+   ok:true,
+   message:'Final bill requested',
+   payment_request_id:paymentRequest.id,
+   total:Number(bill.grand_total),
+   amount_due:Number(bill.amount_due)
+  });
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Final bill request rollback failed:',rollbackError)}}
   console.error('Customer bill request failed:',error);
@@ -1785,7 +1936,7 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   'SELECT s.id,s.status,t.cafe_id FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.session_code=? LIMIT 1 FOR UPDATE',
+   'SELECT s.id,s.status,s.final_bill_requested_at,t.cafe_id FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.session_code=? LIMIT 1 FOR UPDATE',
    [req.params.code]
   );
   if(!sessions.length){await conn.rollback();transaction=false;return res.status(404).json({error:'Session not found'});}
@@ -1799,11 +1950,30 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
    await conn.rollback();transaction=false;
    return res.status(503).json({error:'Cash payments are currently disabled. Please choose UPI or contact the cafe manager.'});
   }
-  if(session.status!=='PAYMENT_REQUESTED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Request the final bill before choosing payment'});}
+  if(!['ACTIVE','PAYMENT_REQUESTED'].includes(session.status)||!session.final_bill_requested_at){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Request the final bill before choosing payment'});
+  }
+  const [[pendingState]]=await conn.query(
+   `SELECT
+    (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
+    (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_order_payments`,
+   [session.id,session.id]
+  );
+  if(Number(pendingState.pending_orders)||Number(pendingState.pending_order_payments)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'The final bill cannot be paid until all orders and order payments are complete.'});
+  }
   const [clients]=await conn.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[session.id,clientToken]);
   if(!clients.length){await conn.rollback();transaction=false;return res.status(403).json({error:'Only a customer who placed an order can choose payment'});}
-  const [[request]]=await conn.query('SELECT * FROM payment_requests WHERE session_id=? FOR UPDATE',[session.id]);
-  if(!request){await conn.rollback();transaction=false;return res.status(409).json({error:'Final bill request is missing. Request the bill again.'});}
+  let [[request]]=await conn.query('SELECT * FROM payment_requests WHERE session_id=? FOR UPDATE',[session.id]);
+  if(!request){
+   const reference=crypto.randomUUID();
+   const [created]=await conn.query(
+    "INSERT INTO payment_requests(session_id,status,reference) VALUES(?,'AWAITING_METHOD',?)",
+    [session.id,reference]
+   );
+   [[request]]=await conn.query('SELECT * FROM payment_requests WHERE id=? FOR UPDATE',[created.insertId]);
+  }
   if(request.status==='VERIFIED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Payment has already been verified.'});}
   if(request.status==='DUE'){await conn.rollback();transaction=false;return res.status(409).json({error:'This bill has already been transferred to the customer account.'});}
   const alreadyRequested=['REQUESTED','PROOF_UPLOADED'].includes(request.status);
@@ -1811,8 +1981,8 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
    await conn.rollback();transaction=false;
    return res.status(409).json({error:'A payment method is already selected. Ask the cafe to reject it before choosing another.'});
   }
-  const [[bill]]=await conn.query('SELECT grand_total FROM bills WHERE session_id=? FOR UPDATE',[session.id]);
-  if(!bill||Number(bill.grand_total)<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'The final bill has no payable amount.'});}
+  const [[bill]]=await conn.query('SELECT grand_total,amount_due FROM bills WHERE session_id=? FOR UPDATE',[session.id]);
+  if(!bill||Number(bill.amount_due)<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'The final bill has no payable amount.'});}
   let reference=request.reference;
   if(request.status==='REJECTED'){
    reference=crypto.randomUUID();
@@ -1830,7 +2000,7 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
   const [[table]]=await conn.query('SELECT t.table_name FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=?',[session.id]);
   let upiLink=null,upiQr=null;
   if(method==='UPI'){
-   const uri=createUpiLink(reference,bill.grand_total,table.table_name,upiConfig);
+   const uri=createUpiLink(reference,bill.amount_due,table.table_name,upiConfig);
    if(upiConfig.app_enabled)upiLink=uri;
    if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
   }
@@ -1859,7 +2029,7 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
   for(const storedName of oldProofFiles){
    try{await fs.promises.unlink(path.join(paymentProofDirectory,storedName))}catch(error){if(error.code!=='ENOENT')console.error('Rejected payment proof cleanup failed:',error)}
   }
-  res.json({ok:true,method,reference,amount:Number(bill.grand_total),upi_link:upiLink,upi_qr:upiQr,
+  res.json({ok:true,method,reference,amount:Number(bill.amount_due),upi_link:upiLink,upi_qr:upiQr,
    upi_dynamic_amount:upiConfig.dynamic_amount,upi_payee_name:upiConfig.payee_name});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment request rollback failed:',rollbackError)}}
@@ -1887,14 +2057,15 @@ app.post('/api/bills/:id/upi-reference',upiReferenceLimiter,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [[request]]=await conn.query(
-   `SELECT p.id,p.method,p.status,p.customer_reference,s.id session_id,s.status session_status
+   `SELECT p.id,p.method,p.status,p.customer_reference,s.id session_id,s.status session_status,s.final_bill_requested_at
     FROM payment_requests p JOIN customer_sessions s ON s.id=p.session_id
     WHERE p.id=? AND s.session_code=? FOR UPDATE`,
    [paymentRequestId,sessionCode]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Payment request not found for this customer session.'});}
   if(request.method!=='UPI'||!['REQUESTED','PROOF_UPLOADED'].includes(request.status)
-     ||request.session_status!=='PAYMENT_REQUESTED'){
+     ||!['ACTIVE','PAYMENT_REQUESTED'].includes(request.session_status)
+     ||!request.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'An active UPI payment request is required to submit a transaction reference.'});
   }
   const [[registered]]=await conn.query(
@@ -1943,7 +2114,8 @@ app.post('/api/bills/:id/payment-proof',paymentProofLimiter,parsePaymentProof,as
   const [requests]=await conn.query(
    `SELECT p.id,p.method,p.status
     FROM payment_requests p JOIN customer_sessions s ON s.id=p.session_id
-    WHERE p.id=? AND s.session_code=? AND s.status='PAYMENT_REQUESTED' FOR UPDATE`,
+    WHERE p.id=? AND s.session_code=? AND s.status IN ('ACTIVE','PAYMENT_REQUESTED')
+     AND s.final_bill_requested_at IS NOT NULL FOR UPDATE`,
    [paymentRequestId,sessionCode]
   );
   const request=requests[0];
@@ -1975,17 +2147,39 @@ app.get('/api/admin/sessions',...khataStaff,async(req,res)=>{
  try{
   const [sessions]=await pool.query(
    `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,
+    s.final_bill_requested_at,s.ended_at,s.closure_source,s.closure_reason,
     b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.customer_reference,pr.requested_at,
     (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id,
-    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id) order_count
+    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id) order_count,
+    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status='SERVED') served_orders,
+    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status NOT IN ('SERVED','CANCELLED')) pending_orders,
+    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_order_payments,
+    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills b2 ON b2.session_id=pr2.session_id
+     WHERE pr2.session_id=s.id AND (pr2.status IN ('REQUESTED','PROOF_UPLOADED')
+      OR (pr2.status='AWAITING_METHOD' AND b2.amount_due>0))) pending_payment_requests,
+    GREATEST(b.grand_total-b.paid_amount,b.amount_due,0) outstanding_balance,
+    TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id
     JOIN bills b ON b.session_id=s.id
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
-    WHERE s.status<>'CLOSED' AND b.cafe_id=? ORDER BY (s.status='PAYMENT_REQUESTED') DESC,s.started_at`,
+    WHERE s.status<>'CLOSED' AND b.cafe_id=?
+    ORDER BY (s.final_bill_requested_at IS NOT NULL OR s.status='PAYMENT_REQUESTED') DESC,s.started_at`,
    [req.user.cafe_id]
   );
-  res.json(sessions);
+  res.json(sessions.map(session=>({
+   ...session,
+   closure_readiness:getSessionClosureReadiness({
+    sessionStatus:session.session_status,
+    finalBillRequestedAt:session.final_bill_requested_at,
+    pendingOrders:session.pending_orders,
+    pendingOrderPayments:session.pending_order_payments,
+    pendingPaymentRequests:session.pending_payment_requests,
+    grandTotal:session.grand_total,
+    paidAmount:session.paid_amount,
+    amountDue:session.amount_due
+   })
+  })));
  }catch(error){console.error('Live table sessions lookup failed:',error);res.status(500).json({error:'Could not load live table sessions'});}
 });
 
@@ -1995,28 +2189,76 @@ app.get('/api/admin/sessions/:id',...khataStaff,async(req,res)=>{
  try{
   const [[session]]=await pool.query(
    `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,s.ended_at,
+    s.final_bill_requested_at,s.closed_by,s.closure_source,s.closure_reason,s.final_bill_snapshot,u.name closed_by_name,
+    TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes,
     b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,b.paid_at,
+    c.customer_name,c.mobile customer_mobile,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.customer_reference,pr.requested_at,
-    (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id
+    pr.verified_at payment_verified_at,pr.rejection_reason payment_rejection_reason,
+    (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id,
+    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status NOT IN ('SERVED','CANCELLED')) pending_orders,
+    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_order_payments,
+    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills b2 ON b2.session_id=pr2.session_id
+     WHERE pr2.session_id=s.id AND (pr2.status IN ('REQUESTED','PROOF_UPLOADED')
+      OR (pr2.status='AWAITING_METHOD' AND b2.amount_due>0))) pending_payment_requests
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
+    LEFT JOIN customers c ON c.id=b.customer_id
+    LEFT JOIN users u ON u.id=s.closed_by
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
     WHERE s.id=? AND b.cafe_id=?`,
    [sessionId,req.user.cafe_id]
   );
   if(!session)return res.status(404).json({error:'Table session not found'});
   const [rows]=await pool.query(
-   `SELECT o.id,o.order_number,o.slip_no,o.status,o.notes,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   `SELECT o.id,o.order_number,o.slip_no,o.status,o.notes,o.cancel_reason,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
     FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id,oi.id`,
    [sessionId]
   );
   const orders=new Map();
   for(const row of rows){
-   if(!orders.has(row.id))orders.set(row.id,{id:row.id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,notes:row.notes,created_at:row.created_at,items:[],total:0});
+   if(!orders.has(row.id))orders.set(row.id,{id:row.id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,notes:row.notes,cancel_reason:row.cancel_reason,created_at:row.created_at,items:[],total:0});
    const order=orders.get(row.id);
    order.items.push({item_name:row.item_name,quantity:row.quantity,unit_price:row.unit_price,line_total:row.line_total});
    order.total+=Number(row.line_total);
   }
-  res.json({...session,orders:[...orders.values()]});
+  const [orderPaymentRows]=await pool.query(
+   `SELECT opr.id,opr.order_id,o.order_number,opr.method,opr.status,opr.amount,opr.reference,
+    opr.customer_reference,opr.requested_at,opr.submitted_at,opr.verified_at,opr.rejection_reason,
+    (SELECT pp.id FROM payment_proofs pp WHERE pp.order_payment_request_id=opr.id
+     ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id
+    FROM order_payment_requests opr LEFT JOIN orders o ON o.id=opr.order_id
+    WHERE opr.session_id=? ORDER BY opr.requested_at DESC,opr.id DESC`,
+   [sessionId]
+  );
+  const orderPaymentRequests=orderPaymentRows.map(request=>({
+   ...request,
+   id:Number(request.id),
+   order_id:request.order_id===null?null:Number(request.order_id),
+   amount:Number(request.amount)
+  }));
+  const [paymentRows]=await pool.query(
+   `SELECT p.id,p.payment_type,p.order_id,o.order_number,p.method,p.amount,p.external_reference,p.verified_at
+    FROM payments p LEFT JOIN orders o ON o.id=p.order_id
+    WHERE p.session_id=? ORDER BY p.verified_at,p.id`,
+   [sessionId]
+  );
+  const payments=paymentRows.map(payment=>({
+   ...payment,
+   id:Number(payment.id),
+   order_id:payment.order_id?Number(payment.order_id):null,
+   amount:Number(payment.amount)
+  }));
+  const closureReadiness=getSessionClosureReadiness({
+   sessionStatus:session.session_status,
+   finalBillRequestedAt:session.final_bill_requested_at,
+   pendingOrders:session.pending_orders,
+   pendingOrderPayments:session.pending_order_payments,
+   pendingPaymentRequests:session.pending_payment_requests,
+   grandTotal:session.grand_total,
+   paidAmount:session.paid_amount,
+   amountDue:session.amount_due
+  });
+  res.json({...session,closure_readiness:closureReadiness,orders:[...orders.values()],order_payment_requests:orderPaymentRequests,payments});
  }catch(error){console.error('Table session details lookup failed:',error);res.status(500).json({error:'Could not load table session details'});}
 });
 
@@ -2026,10 +2268,13 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
  try{
   const [rows]=await pool.query(
    `SELECT s.id session_id,s.status session_status,s.started_at,s.ended_at,
+    s.closed_by,s.closure_source,s.closure_reason,s.final_bill_snapshot,u.name closed_by_name,
+    TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes,
     b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.paid_at,
     o.id order_id,o.order_number,o.status order_status,o.created_at order_created_at,
     oi.item_name,oi.quantity,oi.line_total
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
+    LEFT JOIN users u ON u.id=s.closed_by
     LEFT JOIN orders o ON o.session_id=s.id
     LEFT JOIN order_items oi ON oi.order_id=o.id
     WHERE s.table_id=? ORDER BY s.started_at DESC,o.id DESC,oi.id`,
@@ -2040,6 +2285,9 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
    let session=sessions.get(row.session_id);
    if(!session){
     session={session_id:row.session_id,session_status:row.session_status,started_at:row.started_at,ended_at:row.ended_at,
+     session_duration_minutes:Number(row.session_duration_minutes||0),closed_by:row.closed_by,
+     closed_by_name:row.closed_by_name,closure_source:row.closure_source,closure_reason:row.closure_reason,
+     final_bill_snapshot:row.final_bill_snapshot,payments:[],
      subtotal:row.subtotal,tax_amount:row.tax_amount,discount:row.discount,grand_total:row.grand_total,
      payment_status:row.payment_status,payment_method:row.payment_method,paid_amount:row.paid_amount,paid_at:row.paid_at,orders:[]};
     sessions.set(row.session_id,session);
@@ -2050,7 +2298,29 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
     if(row.item_name){order.items.push({item_name:row.item_name,quantity:row.quantity,line_total:row.line_total});order.total+=Number(row.line_total);}
    }
   }
-  res.json([...sessions.values()]);
+  const sessionRows=[...sessions.values()];
+  if(sessionRows.length){
+   const ids=sessionRows.map(session=>Number(session.session_id));
+   const [payments]=await pool.query(
+    `SELECT p.id,p.session_id,p.payment_type,p.order_id,o.order_number,p.method,p.amount,p.external_reference,p.verified_at
+     FROM payments p LEFT JOIN orders o ON o.id=p.order_id
+     WHERE p.session_id IN (${ids.map(()=>'?').join(',')}) ORDER BY p.session_id,p.verified_at,p.id`,
+    ids
+   );
+   const sessionById=new Map(sessionRows.map(session=>[Number(session.session_id),session]));
+   for(const payment of payments){
+    sessionById.get(Number(payment.session_id))?.payments.push({
+     id:Number(payment.id),
+     payment_type:payment.payment_type,
+     order_id:payment.order_id?Number(payment.order_id):null,
+     method:payment.method,
+     amount:Number(payment.amount),
+     external_reference:payment.external_reference,
+     verified_at:payment.verified_at
+    });
+   }
+  }
+  res.json(sessionRows);
  }catch(error){console.error('Table history lookup failed:',error);res.status(500).json({error:'Could not load table history'});}
 });
 
@@ -2247,8 +2517,8 @@ app.post('/api/bills/:id/mark-due',...khataStaff,async(req,res)=>{
  try{
   await conn.beginTransaction();transaction=true;
   const [[bill]]=await conn.query(
-   `SELECT b.id,b.cafe_id,b.customer_id,b.session_id,b.grand_total,b.paid_amount,b.payment_status,
-    s.status session_status,t.table_name,p.id payment_request_id,p.status payment_request_status
+   `SELECT b.id,b.cafe_id,b.customer_id,b.session_id,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,
+    s.status session_status,s.final_bill_requested_at,t.table_name,p.id payment_request_id,p.status payment_request_status
     FROM bills b JOIN customer_sessions s ON s.id=b.session_id JOIN cafe_tables t ON t.id=s.table_id
     LEFT JOIN payment_requests p ON p.session_id=s.id
     WHERE b.id=? AND b.cafe_id=? FOR UPDATE`,
@@ -2266,13 +2536,18 @@ app.post('/api/bills/:id/mark-due',...khataStaff,async(req,res)=>{
    await conn.commit();transaction=false;
    return res.json({ok:true,duplicate:true,bill_id:billId,amount_due:Number(existingEntry.amount)});
   }
-  if(bill.session_status!=='PAYMENT_REQUESTED'||!bill.payment_request_id
+  if(!['ACTIVE','PAYMENT_REQUESTED'].includes(bill.session_status)||!bill.final_bill_requested_at||!bill.payment_request_id
       ||!['AWAITING_METHOD','REQUESTED','PROOF_UPLOADED'].includes(bill.payment_request_status)
-      ||bill.payment_status!=='UNPAID'){
+      ||!['UNPAID','PARTIAL'].includes(bill.payment_status)){
    await conn.rollback();transaction=false;
    return res.status(409).json({error:'Only an unpaid, requested table bill can be transferred to Khata'});
   }
-  const amountDue=money(Number(bill.grand_total)-Number(bill.paid_amount));
+  const sessionState=await getSessionClosureState(conn,bill.session_id);
+  if(sessionState.readiness.pendingOrders||sessionState.readiness.pendingOrderPayments){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Serve or cancel all orders and resolve all order payments before transferring this bill to Khata.'});
+  }
+  const amountDue=money(Number(bill.amount_due));
   if(amountDue<=0){await conn.rollback();transaction=false;return res.status(409).json({error:'This bill has no outstanding amount'});}
   const [[slips]]=await conn.query(
    `SELECT GROUP_CONCAT(LPAD(slip_no,2,'0') ORDER BY slip_no SEPARATOR ', ') slip_numbers
@@ -2298,10 +2573,8 @@ app.post('/api/bills/:id/mark-due',...khataStaff,async(req,res)=>{
    sessionId:Number(bill.session_id),
    types:['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED']
   });
-  const sessionEndNotification=await createSessionEndNotification(conn,bill.session_id);
   await conn.commit();transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
-  publishStaffNotification(sessionEndNotification);
   res.json({ok:true,bill_id:billId,customer_id:customerId,amount_due:amountDue});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Khata due rollback failed:',rollbackError)}}
@@ -2320,20 +2593,25 @@ app.post('/api/admin/payments/:id/settle-with-khata',...khataStaff,async(req,res
  try{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
-   `SELECT p.id,p.session_id,p.method,p.status,p.reference,p.customer_reference,s.status session_status,
-    b.id bill_id,b.cafe_id,b.grand_total,b.paid_amount,b.payment_status
+   `SELECT p.id,p.session_id,p.method,p.status,p.reference,p.customer_reference,s.status session_status,s.final_bill_requested_at,
+    b.id bill_id,b.cafe_id,b.grand_total,b.paid_amount,b.amount_due,b.payment_status
     FROM payment_requests p JOIN customer_sessions s ON s.id=p.session_id
     JOIN bills b ON b.session_id=s.id WHERE p.id=? AND b.cafe_id=? FOR UPDATE`,
    [paymentRequestId,customerCafeId(req.user)]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Payment request not found'});}
-  if(request.session_status!=='PAYMENT_REQUESTED'
+  if(!['ACTIVE','PAYMENT_REQUESTED'].includes(request.session_status)||!request.final_bill_requested_at
       ||!['AWAITING_METHOD','REQUESTED','PROOF_UPLOADED'].includes(request.status)
-      ||request.payment_status!=='UNPAID'){
+      ||!['UNPAID','PARTIAL'].includes(request.payment_status)){
    await conn.rollback();transaction=false;
    return res.status(409).json({error:'Only an unpaid, pending table bill can be settled to Khata'});
   }
-  const totalOutstanding=money(Number(request.grand_total)-Number(request.paid_amount||0));
+  const sessionState=await getSessionClosureState(conn,request.session_id);
+  if(sessionState.readiness.pendingOrders||sessionState.readiness.pendingOrderPayments){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Serve or cancel all orders and resolve all order payments before settling this bill to Khata.'});
+  }
+  const totalOutstanding=money(Number(request.amount_due));
   let settlement;
   try{
    settlement=validateSessionSettlement({
@@ -2392,10 +2670,8 @@ app.post('/api/admin/payments/:id/settle-with-khata',...khataStaff,async(req,res
    sessionId:Number(request.session_id),
    types:['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED']
   });
-  const sessionEndNotification=await createSessionEndNotification(conn,request.session_id);
   await conn.commit();transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
-  publishStaffNotification(sessionEndNotification);
   res.json({
    ok:true,
    bill_id:Number(request.bill_id),
@@ -2453,11 +2729,12 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
    return res.status(409).json({error:'Payment cannot exceed the current outstanding balance'});
   }
   const [dueBills]=await conn.query(
-   `SELECT id,paid_amount,amount_due FROM bills
+   `SELECT id,session_id,paid_amount,amount_due FROM bills
     WHERE cafe_id=? AND customer_id=? AND payment_status IN ('DUE','PARTIAL')
     ORDER BY created_at,id FOR UPDATE`,
    [cafeId,customerId]
   );
+  const sessionIdByBillId=new Map(dueBills.map(bill=>[Number(bill.id),Number(bill.session_id)]));
   let allocations;
   try{allocations=allocateCustomerPayment(amount,dueBills)}
   catch(allocationError){
@@ -2478,6 +2755,7 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
     `Payment received · ${method}${externalReference?` · Ref ${externalReference}`:''}`,
     idempotencyKey,req.user.id]
   );
+  const closures=[];
   for(const allocation of allocations){
    await conn.query(
     `UPDATE bills SET paid_amount=?,amount_due=?,payment_status=?,payment_method=NULL,
@@ -2485,9 +2763,15 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
     [allocation.paid_amount,allocation.amount_due,allocation.payment_status,allocation.payment_status,
      allocation.id,cafeId,customerId]
    );
+   const sessionId=sessionIdByBillId.get(Number(allocation.id));
+   if(Number(allocation.amount_due)===0&&sessionId){
+    const closure=await closeSessionIfEligible(conn,sessionId,{source:'AUTO'});
+    if(closure.closed)closures.push(closure);
+   }
   }
   await conn.commit();transaction=false;
-  res.json({ok:true,payment_id:payment.insertId,amount,balance:money(balance-amount)});
+  closures.forEach(publishSessionClosure);
+  res.json({ok:true,payment_id:payment.insertId,amount,balance:money(balance-amount),closed_sessions:closures.length});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Customer payment rollback failed:',rollbackError)}}
   console.error('Customer Khata payment failed:',error);
@@ -2496,7 +2780,7 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
  }finally{conn.release();}
 });
 
-app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
+app.post('/api/admin/payments/:id/verify',...admin,async(req,res)=>{
  const paymentRequestId=Number(req.params.id);
  if(!Number.isSafeInteger(paymentRequestId)||paymentRequestId<1)return res.status(400).json({error:'Invalid payment request ID'});
  const conn=await pool.getConnection();
@@ -2505,7 +2789,8 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [requests]=await conn.query(
-   `SELECT p.id,p.session_id,p.method,p.status,p.reference,p.customer_reference,s.status session_status,b.cafe_id,b.grand_total,b.payment_status
+   `SELECT p.id,p.session_id,p.method,p.status,p.reference,p.customer_reference,
+    s.status session_status,s.final_bill_requested_at,b.cafe_id,b.grand_total,b.paid_amount,b.amount_due,b.payment_status
     FROM payment_requests p JOIN customer_sessions s ON s.id=p.session_id
     JOIN bills b ON b.session_id=s.id WHERE p.id=? AND b.cafe_id=? FOR UPDATE`,
    [paymentRequestId,req.user.cafe_id]
@@ -2518,10 +2803,17 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
   if(!['CASH','UPI'].includes(request.method)){
    await conn.rollback();transaction=false;return res.status(409).json({error:'Choose a payment method before verification'});
   }
-  if(!['REQUESTED','PROOF_UPLOADED'].includes(request.status)||request.session_status!=='PAYMENT_REQUESTED'){
+  if(!['REQUESTED','PROOF_UPLOADED'].includes(request.status)
+     ||!['ACTIVE','PAYMENT_REQUESTED'].includes(request.session_status)
+     ||!request.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This session has no payable request'});
   }
-  const amount=money(request.grand_total);
+  const sessionState=await getSessionClosureState(conn,request.session_id);
+  if(sessionState.readiness.pendingOrders||sessionState.readiness.pendingOrderPayments){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Serve or cancel all orders and resolve all order payments before verifying this bill.'});
+  }
+  const amount=money(Number(request.amount_due));
   if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Cannot verify a zero-value bill'});}
   await conn.query(
    'INSERT INTO payments(cafe_id,payment_request_id,session_id,method,amount,reference,external_reference,verified_by,verified_at) VALUES(?,?,?,?,?,?,?,?,NOW())',
@@ -2532,7 +2824,7 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
    [req.user.id,request.id]
   );
   await conn.query(
-   "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=?,amount_due=0,paid_at=NOW() WHERE session_id=? AND cafe_id=?",
+   "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=paid_amount+?,amount_due=0,paid_at=NOW() WHERE session_id=? AND cafe_id=?",
    [request.method,amount,request.session_id,request.cafe_id]
   );
   const resolvedNotifications=await resolveStaffNotifications(conn,{
@@ -2540,18 +2832,18 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
    sessionId:Number(request.session_id),
    types:['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED']
   });
-  const sessionEndNotification=await createSessionEndNotification(conn,request.session_id);
+  const closure=await closeSessionIfEligible(conn,request.session_id,{source:'AUTO'});
   await conn.commit();
   transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
-  publishStaffNotification(sessionEndNotification);
+  publishSessionClosure(closure);
   io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
    payment_request_id:Number(request.id),
    session_id:Number(request.session_id),
    method:request.method,
    amount
   });
-  res.json({ok:true,verified_amount:amount});
+  res.json({ok:true,verified_amount:amount,session_closed:closure.closed});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment verification rollback failed:',rollbackError)}}
   console.error('Payment verification failed:',error);
@@ -2559,7 +2851,7 @@ app.post('/api/admin/payments/:id/verify',...khataStaff,async(req,res)=>{
  }finally{conn.release();}
 });
 
-app.post('/api/admin/payments/:id/reject',...khataStaff,async(req,res)=>{
+app.post('/api/admin/payments/:id/reject',...admin,async(req,res)=>{
  const paymentRequestId=Number(req.params.id);
  if(!Number.isSafeInteger(paymentRequestId)||paymentRequestId<1)return res.status(400).json({error:'Invalid payment request ID'});
  const reason=String(req.body?.reason||'').trim().slice(0,255)||null;
@@ -2595,28 +2887,35 @@ app.post('/api/admin/payments/:id/reject',...khataStaff,async(req,res)=>{
 app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
  const requestId=Number(req.params.id);
  if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
+ const estimatedMinutes=req.body?.estimated_minutes===undefined?15:Number(req.body.estimated_minutes);
+ if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<1||estimatedMinutes>240){
+  return res.status(400).json({error:'Set an estimated preparation time from 1 to 240 minutes'});
+ }
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
-   `SELECT p.*,s.status session_status,t.table_name
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,t.table_name
     FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
     JOIN cafe_tables t ON t.id=s.table_id
     WHERE p.id=? AND p.cafe_id=? FOR UPDATE`,
    [requestId,req.user.cafe_id]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
-  if(request.status==='VERIFIED'&&request.order_id){
+  if(['VERIFIED','RECEIVED'].includes(request.status)&&request.order_id){
    await conn.commit();transaction=false;
-   return res.json({ok:true,duplicate:true,order_id:Number(request.order_id)});
+   return res.json({ok:true,duplicate:true,order_id:Number(request.order_id),order_number:request.order_number});
   }
-  if(request.status!=='SUBMITTED'||request.session_status!=='ACTIVE'){
+  const pendingStatus=request.method==='CASH'
+   ?['CASH_PENDING','SUBMITTED'].includes(request.status)
+   :request.status==='SUBMITTED';
+  if(!pendingStatus||request.session_status!=='ACTIVE'||request.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'Only a pending order payment for an active session can be verified'});
   }
   const amount=money(request.amount);
   if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Cannot verify a zero-value order payment'});}
-  const order=await createVerifiedOrder(conn,request,request,req.user.id);
+  const order=await createVerifiedOrder(conn,request,req.user.id,estimatedMinutes);
   await conn.query(
    'INSERT INTO session_ordering_clients(session_id,client_token) VALUES(?,?) ON DUPLICATE KEY UPDATE id=id',
    [request.session_id,request.client_token]
@@ -2639,23 +2938,32 @@ app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
    [amount,amount,amount,request.method,amount,amount,request.session_id,request.cafe_id]
   );
   await conn.query(
-   `UPDATE order_payment_requests SET status='VERIFIED',order_id=?,verified_by=?,verified_at=NOW(),rejection_reason=NULL
-    WHERE id=? AND status='SUBMITTED'`,
-   [order.orderId,req.user.id,request.id]
+   `UPDATE order_payment_requests SET status=?,order_id=?,verified_by=?,verified_at=NOW(),rejection_reason=NULL
+    WHERE id=? AND status=?`,
+   [request.method==='CASH'?'RECEIVED':'VERIFIED',order.orderId,req.user.id,request.id,request.status]
   );
   const resolvedNotifications=await resolveStaffNotifications(conn,{
    cafeId:Number(request.cafe_id),
    orderPaymentRequestId:Number(request.id),
    types:['ORDER_PAYMENT_REQUESTED']
   });
+  const closure=await closeSessionIfEligible(conn,request.session_id,{source:'AUTO'});
   await conn.commit();transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
-  publishStaffNotification(order.notification);
+  publishSessionClosure(closure);
   publishOrderEvent('order:created',request.session_id,{
    order_id:order.orderId,
    session_id:Number(request.session_id),
    slip_no:order.slipNo,
-   status:'NEW'
+   order_number:order.orderNumber,
+   status:'ACCEPTED'
+  });
+  publishOrderEvent('order:accepted',request.session_id,{
+   order_id:order.orderId,
+   session_id:Number(request.session_id),
+   slip_no:order.slipNo,
+   status:'ACCEPTED',
+   estimated_minutes:estimatedMinutes
   });
   io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
    order_payment_request_id:Number(request.id),
@@ -2664,7 +2972,13 @@ app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
    method:request.method,
    amount
   });
-  res.json({ok:true,verified_amount:amount,order_id:order.orderId,order_number:order.orderNumber});
+  res.json({
+   ok:true,
+   verified_amount:amount,
+   payment_status:request.method==='CASH'?'RECEIVED':'VERIFIED',
+   order_id:order.orderId,
+   order_number:order.orderNumber
+  });
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment verification rollback failed:',rollbackError)}}
   console.error('Order payment verification failed:',error);
@@ -2683,7 +2997,7 @@ app.post('/api/admin/order-payments/:id/reject',...admin,async(req,res)=>{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
    `SELECT id,cafe_id FROM order_payment_requests
-    WHERE id=? AND cafe_id=? AND status='SUBMITTED' FOR UPDATE`,
+   WHERE id=? AND cafe_id=? AND status IN ('SUBMITTED','CASH_PENDING') FOR UPDATE`,
    [requestId,req.user.cafe_id]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Pending order payment request not found'});}
@@ -2706,50 +3020,39 @@ app.post('/api/admin/order-payments/:id/reject',...admin,async(req,res)=>{
  }finally{conn.release();}
 });
 
-app.post('/api/admin/sessions/:id/close',...khataStaff,async(req,res)=>{
+app.post('/api/admin/sessions/:id/close',...admin,async(req,res)=>{
  const sessionId=Number(req.params.id);
  if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
+ const reason=typeof req.body?.reason==='string'?req.body.reason.trim().slice(0,255):'';
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();
   transaction=true;
-  const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.payment_status,b.customer_id,b.cafe_id,b.grand_total,b.paid_amount,b.amount_due,
-    p.status payment_request_status
-    FROM customer_sessions s JOIN bills b ON b.session_id=s.id
-    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
-   [sessionId,req.user.cafe_id]
-  );
-  const session=sessions[0];
-  if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
-  if(session.session_status==='CLOSED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Table session is already closed'});}
-  const verifiedPayment=session.payment_status==='PAID'&&session.payment_request_status==='VERIFIED';
-  const transferredToKhata=['DUE','PARTIAL'].includes(session.payment_status)
-   &&session.payment_request_status==='DUE'&&Number(session.customer_id)>0;
-  const zeroBalance=isZeroBalanceSession({
-   grandTotal:session.grand_total,
-   paidAmount:session.paid_amount,
-   amountDue:session.amount_due
+  const closure=await closeSessionIfEligible(conn,sessionId,{
+   source:'ADMIN',
+   closedBy:req.user.id,
+   reason
   });
-  const canCloseZeroBalance=zeroBalance&&['ACTIVE','PAYMENT_REQUESTED'].includes(session.session_status);
-  if(!canCloseZeroBalance&&(session.session_status!=='PAYMENT_REQUESTED'||(!verifiedPayment&&!transferredToKhata))){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'Verify the payment or transfer the bill to Khata before closing this table session'});
+  if(closure.notFound){
+   await conn.rollback();transaction=false;
+   return res.status(404).json({error:'Table session not found'});
   }
-  await conn.query(
-   'UPDATE customer_sessions SET status=\'CLOSED\',ended_at=NOW(),closed_by=? WHERE id=? AND status=?',
-   [req.user.id,sessionId,session.session_status]
-  );
-  const resolvedNotifications=await resolveStaffNotifications(conn,{
-   cafeId:Number(session.cafe_id),
-   sessionId,
-   types:['SESSION_END_REQUESTED']
-  });
+  if(closure.duplicate){
+   await conn.commit();transaction=false;
+   return res.json({ok:true,duplicate:true});
+  }
+  if(!closure.closed){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:closure.readiness.reasons.join(' '),
+    readiness:closure.readiness
+   });
+  }
   await conn.commit();
   transaction=false;
-  publishNotificationChanges('notification:resolved',resolvedNotifications);
-  io.to(`staff:${Number(session.cafe_id)}`).emit('session:ended',{session_id:sessionId});
-  res.json({ok:true});
+  publishSessionClosure(closure);
+  res.json({ok:true,closure_source:'ADMIN'});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Session close rollback failed:',rollbackError)}}
   console.error('Table session close failed:',error);
@@ -3246,7 +3549,8 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [orders]=await conn.query(
-   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status,t.cafe_id
+   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status,
+    s.final_bill_requested_at,t.cafe_id
     FROM orders o JOIN customer_sessions s ON s.id=o.session_id
     JOIN cafe_tables t ON t.id=s.table_id WHERE o.id=? FOR UPDATE`,
    [orderId]
@@ -3257,7 +3561,7 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
    await conn.rollback();transaction=false;
    return res.status(409).json({error:'The table session is closed'});
   }
-  if(order.session_status!=='ACTIVE'&&nextStatus==='CANCELLED'){
+  if((order.session_status!=='ACTIVE'||order.final_bill_requested_at)&&nextStatus==='CANCELLED'){
    await conn.rollback();transaction=false;
    return res.status(409).json({error:'Orders cannot be cancelled after the final bill is requested'});
   }
@@ -3307,6 +3611,9 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   const resolvedNotifications=['ACCEPTED','CANCELLED'].includes(nextStatus)
    ? await resolveStaffNotifications(conn,{cafeId:Number(order.cafe_id),orderId:order.id,types:['NEW_ORDER']})
    : [];
+  const closure=['SERVED','CANCELLED'].includes(nextStatus)
+   ?await closeSessionIfEligible(conn,order.session_id,{source:'AUTO'})
+   :null;
   await conn.commit();
   transaction=false;
   const eventPayload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:nextStatus};
@@ -3317,6 +3624,7 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
    publishOrderEvent('order:progress',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
   }
   if(nextStatus==='SERVED')publishOrderEvent('order:served',order.session_id,eventPayload);
+  publishSessionClosure(closure);
   res.json({ok:true,slip_no:order.slip_no,status:nextStatus});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order status rollback failed:',rollbackError)}}
@@ -3477,22 +3785,59 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
  try{
   await conn.beginTransaction();
   transaction=true;
-  const [sessions]=await conn.query('SELECT id,status FROM customer_sessions WHERE id=? FOR UPDATE',[sessionId]);
+  const [sessions]=await conn.query(
+   `SELECT s.id,s.status,s.final_bill_requested_at
+    FROM customer_sessions s JOIN bills b ON b.session_id=s.id
+    WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
+   [sessionId,req.user.cafe_id]
+  );
   const session=sessions[0];
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
   if(!['ACTIVE','PAYMENT_REQUESTED'].includes(session.status)){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This table session is not open'});
   }
+  const [[pendingOrderPayments]]=await conn.query(
+   `SELECT COUNT(*) pending_count FROM order_payment_requests
+    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')`,
+   [sessionId]
+  );
+  if(Number(pendingOrderPayments.pending_count)>0){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:'Resolve pending order payments before requesting the final bill.',
+    pending_order_payments:Number(pendingOrderPayments.pending_count)
+   });
+  }
   const bill=session.status==='ACTIVE'
    ? await prepareFinalBill(conn,sessionId)
    : (await conn.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[sessionId]))[0][0];
   if(!bill||bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
-  if(Number(bill.grand_total)===0){
-   await conn.query("UPDATE customer_sessions SET status='PAYMENT_REQUESTED' WHERE id=? AND status='ACTIVE'",[sessionId]);
-   const notification=await createSessionEndNotification(conn,sessionId);
+  await conn.query(
+   "UPDATE customer_sessions SET final_bill_requested_at=COALESCE(final_bill_requested_at,NOW()) WHERE id=?",
+   [sessionId]
+  );
+  const [[pendingOrders]]=await conn.query(
+   "SELECT COUNT(*) pending_count FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')",
+   [sessionId]
+  );
+  if(Number(pendingOrders.pending_count)){
    await conn.commit();transaction=false;
-   publishStaffNotification(notification);
-   return res.json({ok:true,message:'No payment is due. The cafe can close this session.',total:0});
+   res.json({
+    ok:true,
+    pending:true,
+    pending_orders:Number(pendingOrders.pending_count),
+    pending_order_payments:0,
+    total:Number(bill.grand_total),
+    amount_due:Number(bill.amount_due)
+   });
+   return;
+  }
+  if(Number(bill.amount_due)<=0){
+   const closure=await closeSessionIfEligible(conn,sessionId,{source:'AUTO'});
+   await conn.commit();transaction=false;
+   publishSessionClosure(closure);
+   res.json({ok:true,closed:closure.closed,total:Number(bill.grand_total),amount_due:0});
+   return;
   }
   const [[request]]=await conn.query('SELECT id FROM payment_requests WHERE session_id=? FOR UPDATE',[sessionId]);
   if(!request)await conn.query(
@@ -3509,7 +3854,7 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
   res.status(500).json({error:'Could not request the final bill'});
  }finally{conn.release();}
 });
-app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
+app.post('/api/sessions/:id/pay-and-close',...admin,async(req,res)=>{
  const paymentMethod=String(req.body?.payment_method||'').toUpperCase();
  const paidAmount=Number(req.body?.paid_amount);
  if(!Number.isFinite(paidAmount)||paidAmount<0||(paidAmount!==0&&!['CASH','UPI'].includes(paymentMethod)))return res.status(400).json({error:'Enter the verified payment method and amount'});
@@ -3519,7 +3864,7 @@ app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
   await conn.beginTransaction();
   transaction=true;
   const [sessions]=await conn.query(
-   `SELECT s.status session_status,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,b.payment_method,b.cafe_id,
+   `SELECT s.status session_status,s.final_bill_requested_at,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,b.payment_method,b.cafe_id,
     p.status payment_request_status
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
    LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
@@ -3527,37 +3872,25 @@ app.post('/api/sessions/:id/pay-and-close',...khataStaff,async(req,res)=>{
   );
   const session=sessions[0];
   if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
-  if(session.session_status==='CLOSED'){await conn.rollback();transaction=false;return res.status(409).json({error:'Session already closed'});}
-  if(isZeroBalanceSession({
-   grandTotal:session.grand_total,
-   paidAmount:session.paid_amount,
-   amountDue:session.amount_due
-  })&&['ACTIVE','PAYMENT_REQUESTED'].includes(session.session_status)){
-   await conn.query(
-    'UPDATE customer_sessions SET status=\'CLOSED\',ended_at=NOW(),closed_by=? WHERE id=? AND status=?',
-    [req.user.id,req.params.id,session.session_status]
-   );
-   const resolvedNotifications=await resolveStaffNotifications(conn,{
-    cafeId:Number(session.cafe_id),
-    sessionId:Number(req.params.id),
-    types:['SESSION_END_REQUESTED']
-   });
-   await conn.commit();transaction=false;
-   publishNotificationChanges('notification:resolved',resolvedNotifications);
-   io.to(`staff:${Number(session.cafe_id)}`).emit('session:ended',{session_id:Number(req.params.id)});
-   res.json({ok:true,final_total:0});
-   return;
-  }
-  if(session.payment_request_status!=='VERIFIED'||session.payment_status!=='PAID'){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'Verify payment from Live Billing before closing this table'});
-  }
-  if(paymentMethod!==session.payment_method||paidAmount<Number(session.grand_total)){
+  if(session.payment_status==='PAID'
+     &&(paymentMethod!==session.payment_method||paidAmount<Number(session.paid_amount))){
    await conn.rollback();transaction=false;return res.status(400).json({error:'Payment method and amount must match the verified bill'});
   }
-  await conn.query("UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=? WHERE id=? AND status='PAYMENT_REQUESTED'",[req.user.id,req.params.id]);
+  const closure=await closeSessionIfEligible(conn,Number(req.params.id),{
+   source:'ADMIN',
+   closedBy:req.user.id
+  });
+  if(!closure.closed&&!closure.duplicate){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:closure.readiness?.reasons.join(' ')||'The session is not ready to close.',
+    readiness:closure.readiness
+   });
+  }
   await conn.commit();
   transaction=false;
-  res.json({ok:true,final_total:Number(session.grand_total)});
+  publishSessionClosure(closure);
+  res.json({ok:true,duplicate:closure.duplicate||false,final_total:Number(session.grand_total)});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Legacy session close rollback failed:',rollbackError)}}
   console.error('Legacy session close failed:',error);

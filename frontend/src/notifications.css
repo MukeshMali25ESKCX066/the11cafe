@@ -72,3 +72,4 @@
 .notification-session-details .notification-session-due strong{color:#a2473c}
 .notification-actions .notification-khata-open{border-color:#d6e8dc;background:#eff8f2;color:#176443}
 @media(max-width:600px){.notification-anchor{top:12px;right:12px}.notification-dialog{padding:17px;border-radius:15px}.notification-overlay{padding:10px}.notification-dialog{max-height:calc(100vh - 20px)}.notification-actions{display:grid;grid-template-columns:1fr 1fr}.notification-actions button{padding:8px}.notification-actions .notification-accept:only-child,.notification-actions .notification-open-bill{grid-column:1/-1}}
+.notification-dialog.cash-order-alert{border-top-color:#bd8a22}

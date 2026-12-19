@@ -674,6 +674,11 @@ function Footer() {
 
         </div>
 
+        <div className="footer-developer-credit">
+          <span>Developed by</span>
+          <a href="tel:7357548523">7357548523</a>
+        </div>
+
       </div>
 
     </footer>

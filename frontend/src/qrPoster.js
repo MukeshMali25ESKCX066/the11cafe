@@ -1,5 +1,8 @@
 import QRCode from 'qrcode';
 
+const QR_IMAGE_SIZE_RATIO = 0.92;
+const POSTER_QR_SIZE_RATIO = 0.98;
+
 function loadImage(source, description) {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -32,11 +35,30 @@ function canvasToPng(canvas, description) {
   });
 }
 
+export function calculatePosterQrLayout(imageWidth, imageHeight, area) {
+  if (![imageWidth, imageHeight, area?.x, area?.y, area?.width, area?.height]
+    .every(Number.isFinite)
+    || imageWidth <= 0 || imageHeight <= 0 || area.width <= 0 || area.height <= 0) {
+    throw new Error('QR image and poster frame dimensions must be positive.');
+  }
+
+  const sourceSize = Math.min(imageWidth, imageHeight) * QR_IMAGE_SIZE_RATIO;
+  const destinationSize = Math.min(area.width, area.height) * POSTER_QR_SIZE_RATIO;
+  return {
+    sourceX: (imageWidth - sourceSize) / 2,
+    sourceY: (imageHeight - sourceSize) / 2,
+    sourceSize,
+    destinationX: area.x + (area.width - destinationSize) / 2,
+    destinationY: area.y + (area.height - destinationSize) / 2,
+    destinationSize,
+  };
+}
+
 export async function createTableQrImage(qrUrl) {
   if (!qrUrl) throw new Error('Table QR URL is missing.');
 
   const canvasSize = 1800;
-  const qrSize = canvasSize * 0.92;
+  const qrSize = canvasSize * QR_IMAGE_SIZE_RATIO;
   const qrDataUrl = await QRCode.toDataURL(qrUrl, {
     width: qrSize,
     margin: 4,
@@ -69,7 +91,8 @@ export async function createTableQrImage(qrUrl) {
   );
   context.fill();
   context.imageSmoothingEnabled = false;
-  context.drawImage(qrImage, canvasSize * 0.04, canvasSize * 0.04, qrSize, qrSize);
+  const qrOffset = (canvasSize - qrSize) / 2;
+  context.drawImage(qrImage, qrOffset, qrOffset, qrSize, qrSize);
 
   const logoCircleSize = qrSize * 0.17;
   const logoSize = qrSize * 0.15;
@@ -123,22 +146,18 @@ export async function generateTablePoster(table, qrImageDataUrl) {
   );
   context.fill();
 
-  const qrCodePadding = Math.round(qrImage.naturalWidth * 0.04);
-  const qrSourceSize = Math.min(qrImage.naturalWidth, qrImage.naturalHeight) - qrCodePadding * 2;
-  const qrSize = Math.min(qrArea.width, qrArea.height) * 0.9;
-  const qrX = qrArea.x + (qrArea.width - qrSize) / 2;
-  const qrY = qrArea.y + (qrArea.height - qrSize) / 2;
+  const qrLayout = calculatePosterQrLayout(qrImage.naturalWidth, qrImage.naturalHeight, qrArea);
   context.imageSmoothingEnabled = false;
   context.drawImage(
     qrImage,
-    qrCodePadding,
-    qrCodePadding,
-    qrSourceSize,
-    qrSourceSize,
-    qrX,
-    qrY,
-    qrSize,
-    qrSize,
+    qrLayout.sourceX,
+    qrLayout.sourceY,
+    qrLayout.sourceSize,
+    qrLayout.sourceSize,
+    qrLayout.destinationX,
+    qrLayout.destinationY,
+    qrLayout.destinationSize,
+    qrLayout.destinationSize,
   );
 
   const poster = await canvasToPng(canvas, 'the QR poster');
