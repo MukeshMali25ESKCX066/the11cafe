@@ -206,7 +206,7 @@ export default function NotificationCenter({api,userId,role}){
  useEffect(()=>{
   const active=notifications.find(notification=>Number(notification.id)===Number(activeId));
   const actionRequired=sortPendingNotifications(notifications).find(shouldPersist);
-  if(actionRequired&&(!active||!shouldPersist(active))){
+  if(actionRequired&&(!active||!shouldPersist(active))&&!dismissedIds.has(Number(actionRequired.id))){
    setActiveId(Number(actionRequired.id));
    setModalOpen(true);
    markRead(actionRequired);
@@ -435,7 +435,12 @@ export default function NotificationCenter({api,userId,role}){
 
  function closePopup(){
   const active=notifications.find(notification=>Number(notification.id)===Number(activeId));
-  if(shouldPersist(active))return;
+  if(shouldPersist(active)){
+   setDismissedIds(current=>new Set([...current,Number(active.id)]));
+   setActiveId(null);
+   setModalOpen(false);
+   return;
+  }
   if(activeId!==null){
    setDismissedIds(current=>new Set([...current,Number(activeId)]));
   }
@@ -690,7 +695,7 @@ export default function NotificationCenter({api,userId,role}){
    <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
     <header className="notification-dialog-header">
      <div><span className="notification-eyebrow">{typeLabel[notificationType]||'Cafe notification'} · {pendingCount} pending</span><small>{new Date(selected.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}{selected.reminder_count>0?` · Reminder ${selected.reminder_count}/3`:''}</small></div>
-     {!shouldPersist(selected)&&<button type="button" onClick={closePopup} aria-label="Close notification">×</button>}
+     <button type="button" onClick={closePopup} aria-label={shouldPersist(selected)?'Hide alert; action remains pending':'Close notification'}>×</button>
     </header>
     {shouldPersist(selected)&&<div className={`notification-persistent-banner ${notificationType==='NEW_ORDER'?'order':'payment'}`} role="alert" aria-live="assertive">
      <span>{notificationType==='NEW_ORDER'?'Order needs an action':'Payment needs verification'}</span>

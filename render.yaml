@@ -20,6 +20,10 @@ services:
         generateValue: true
       - key: TOTP_ENCRYPTION_KEY
         sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: FRONTEND_URL
         sync: false
       - key: PUBLIC_BASE_URL

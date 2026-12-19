@@ -39,7 +39,7 @@ mysql -u root -p elevene11_cafe < backend/sql/schema.sql
 ```bash
 cd backend
 cp .env.example .env
-# Set database credentials, JWT_SECRET and TOTP_ENCRYPTION_KEY. The cafe owner configures UPI in Payment Settings; legacy `UPI_VPA` applies only to the primary cafe when no saved settings exist.
+# Set database credentials, JWT_SECRET, TOTP_ENCRYPTION_KEY, ADMIN_EMAIL and ADMIN_PASSWORD. Never commit actual credential values. The cafe owner configures UPI in Payment Settings; legacy `UPI_VPA` applies only to the primary cafe when no saved settings exist.
 npm install
 npm run migrate
 npm run seed:homepage-menu
@@ -47,11 +47,13 @@ npm run seed
 npm run dev
 ```
 
+`ADMIN_EMAIL` is the admin login username. Set `ADMIN_PASSWORD` to a unique password of 12-72 UTF-8 bytes before running `npm run seed`. The script stores only a bcrypt hash and creates the admin only when that email does not already exist. Changing these environment values later does not reset or replace an existing account. A manager account is optional; set both `MANAGER_EMAIL` and `MANAGER_PASSWORD` to provision one.
+
 `npm run seed:homepage-menu` adds the homepage's 49 menu items and 11 categories to the dashboard. It updates matching item details, prices, categories and images, while preserving stock availability and unrelated menu items. Existing item-specific images are used when present; otherwise, the importer uses an available homepage image for that category.
 
 Run `npm run seed:homepage-menu -- --dry-run` to validate the catalog and image assets without writing to the database.
 
-Backend runs at `http://localhost:5000`. Change the default seeded passwords immediately after first login. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
+Backend runs at `http://localhost:5000`. Keep `TOTP_ENCRYPTION_KEY` private and stable; changing it makes existing authenticator secrets unreadable.
 
 ## Smart Menu Importer
 
@@ -114,7 +116,7 @@ The repository includes `frontend/vercel.json` for the Vite single-page app and 
 3. In Vercel, set the project Root Directory to `frontend`.
 4. Set `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
 5. Set Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to your Vercel production origin.
-6. Render's `npm start` automatically applies database migrations on each deployment. Run `npm run seed:homepage-menu` and `npm run seed` in the backend once for the deployed database.
+6. Set Render's `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment values before the one-time seed. Render's `npm start` automatically applies database migrations on each deployment. Run `npm run seed:homepage-menu` and `npm run seed` in the backend once for the deployed database.
 
 Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 
@@ -129,7 +131,7 @@ Admin and Manager accounts can enable 2FA from **Dashboard → Security**. Recov
 ## Important notes before real cafe deployment
 
 This is a functional starter/MVP, not a fully audited production POS. Before live commercial use:
-- Change seeded passwords and set a long random JWT secret.
+- Configure unique admin credentials through environment variables before seeding, and set a long random JWT secret. Never put actual credentials in source control.
 - Serve over HTTPS and configure a real domain.
 - Configure tax rules and invoice numbering with your accountant.
 - Configure the merchant UPI ID in **Dashboard → Payment Settings**; this implementation does not use a payment gateway or automatic settlement webhook.
