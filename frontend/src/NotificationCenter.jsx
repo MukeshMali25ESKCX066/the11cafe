@@ -162,7 +162,9 @@ export default function NotificationCenter({api,userId,role}){
    }
   }
   load();
-  const timer=setInterval(load,15000);
+  const refreshWhenVisible=()=>{if(document.visibilityState==='visible')load()};
+  const timer=setInterval(refreshWhenVisible,15000);
+  document.addEventListener('visibilitychange',refreshWhenVisible);
   const socket=io(socketUrl,{autoConnect:false,auth:{token:localStorage.getItem('token')}});
   socket.on('connect',()=>{
    socket.emit('staff:subscribe',result=>{
@@ -209,7 +211,7 @@ export default function NotificationCenter({api,userId,role}){
    }
   });
   socket.connect();
-  return()=>{active=false;clearInterval(timer);socket.disconnect();};
+  return()=>{active=false;clearInterval(timer);document.removeEventListener('visibilitychange',refreshWhenVisible);socket.disconnect();};
  },[]);
 
  useEffect(()=>{

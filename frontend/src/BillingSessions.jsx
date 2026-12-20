@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './billing.css';
 
 const apiBaseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
@@ -20,12 +20,16 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
   const [khataSearch, setKhataSearch] = useState('');
   const [khataCustomers, setKhataCustomers] = useState([]);
   const [khataCustomer, setKhataCustomer] = useState(null);
+  const listRequestInFlight = useRef(false);
   const [customerForm, setCustomerForm] = useState({ customer_name: '', mobile: '', address: '', notes: '' });
   const [creatingCustomer, setCreatingCustomer] = useState(false);
 
   useEffect(() => setView(initialView), [initialView]);
 
   async function load() {
+    if (document.visibilityState !== 'visible') return;
+    if (listRequestInFlight.current) return;
+    listRequestInFlight.current = true;
     try {
       const [nextSessions, nextTables] = await Promise.all([api('/admin/sessions'), api('/tables')]);
       setSessions(nextSessions);
@@ -36,6 +40,7 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
     } catch (requestError) {
       setError(requestError.message);
     } finally {
+      listRequestInFlight.current = false;
       setLoading(false);
     }
   }
@@ -54,14 +59,25 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
+    const timer = setInterval(load, 15000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
   }, []);
 
   useEffect(() => {
     loadSelected(selectedId);
-    const timer = setInterval(() => loadSelected(selectedId), 5000);
-    return () => clearInterval(timer);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') loadSelected(selectedId);
+    };
+    const timer = setInterval(refreshWhenVisible, 15000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, [selectedId]);
 
   useEffect(() => {

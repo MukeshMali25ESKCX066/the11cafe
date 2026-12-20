@@ -97,6 +97,8 @@ function TablesManagement({api, role}) {
   const [selectedId, setSelectedId] = useState(null);
   const [session, setSession] = useState(null);
   const sessionRequestVersion = useRef(0);
+  const sessionLoadedId = useRef(null);
+  const tableRequestInFlight = useRef(false);
   const overviewPaymentsRef = useRef(null);
   const [sessionError, setSessionError] = useState('');
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -114,6 +116,8 @@ function TablesManagement({api, role}) {
   const [message, setMessage] = useState('');
 
   const loadTables = useCallback(async () => {
+    if (tableRequestInFlight.current) return;
+    tableRequestInFlight.current = true;
     try {
       const result = await api('/tables');
       setTables(result);
@@ -123,6 +127,7 @@ function TablesManagement({api, role}) {
     } catch (requestError) {
       setError(requestError.message);
     } finally {
+      tableRequestInFlight.current = false;
       setTableLoading(false);
     }
   }, [api]);
@@ -135,15 +140,16 @@ function TablesManagement({api, role}) {
       setSession(null);
       setSessionError('');
       setSessionLoading(false);
+      sessionLoadedId.current = null;
       return;
     }
-    setSession(null);
     setSessionError('');
-    setSessionLoading(true);
+    if (sessionLoadedId.current !== sessionId) setSessionLoading(true);
     try {
       const result = await api(`/admin/sessions/${sessionId}`);
       if (requestVersion === sessionRequestVersion.current) {
         setSession(result);
+        sessionLoadedId.current = sessionId;
         setSessionError('');
       }
     } catch (requestError) {
@@ -155,23 +161,32 @@ function TablesManagement({api, role}) {
 
   useEffect(() => {
     loadTables();
-    const timer = window.setInterval(loadTables, 10000);
-    return () => window.clearInterval(timer);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') loadTables();
+    };
+    const timer = window.setInterval(refreshWhenVisible, 15000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
   }, [loadTables]);
 
   useEffect(() => {
     const sessionId = selectedTable?.session_id;
     let active = true;
     const refresh = () => {
-      if (active) loadSession(sessionId);
+      if (active && document.visibilityState === 'visible') loadSession(sessionId);
     };
 
     refresh();
-    const timer = window.setInterval(refresh, 5000);
+    const timer = window.setInterval(refresh, 15000);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
       active = false;
       sessionRequestVersion.current += 1;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [loadSession, selectedTable?.session_id]);
 
