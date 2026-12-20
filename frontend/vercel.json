@@ -1,6 +1,19 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/seo.js": {
+      "includeFiles": "dist/index.html"
+    }
+  },
   "rewrites": [
+    {
+      "source": "/robots.txt",
+      "destination": "/api/seo?path=/robots.txt"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/seo?path=/sitemap.xml"
+    },
     {
       "source": "/api/(.*)",
       "destination": "https://the11cafe.onrender.com/api/$1"
@@ -11,7 +24,7 @@
     },
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": "/api/seo?path=/$1"
     }
   ]
 }

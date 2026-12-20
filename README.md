@@ -129,6 +129,29 @@ The repository includes `frontend/vercel.json` for the Vite single-page app and 
 
 Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 
+## SEO testing
+
+The frontend is a Vercel static deployment and the Express API is a separate Render service. Vercel routes page requests through `api/seo.js`, which injects server-rendered metadata into the built Vite `dist/index.html`; `/api/*` and `/uploads/*` remain proxied to Render. The public page aliases are `/`, `/order` (menu), `/about`, `/contact`, and `/offers` (menu/offers section). `/menu` remains the protected dashboard route.
+
+To check the initial HTML locally after building:
+
+```sh
+cd frontend
+npm run build
+node --input-type=module -e "import { createServer } from 'node:http'; import seoHandler from './api/seo.js'; createServer(seoHandler).listen(4175, '127.0.0.1')"
+```
+
+In another terminal, confirm crawler metadata and discovery endpoints:
+
+```sh
+curl -A "facebookexternalhit/1.1" http://localhost:4175/order
+curl http://localhost:4175/robots.txt
+curl http://localhost:4175/sitemap.xml
+npm run test:seo
+```
+
+The social preview is served as `https://the11.cafe/og-image.jpg`; favicon assets are served from the same origin. Vercel must be the deployment receiving `the11.cafe` traffic for its serverless metadata injection to run.
+
 ## Google Review
 
 Admin and Manager users can add or update the Google review destination under **Dashboard → Security → Google review link**. The customer invoice also shows a review link when applicable. Automatic opening is subject to browser popup settings.

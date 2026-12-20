@@ -1,11 +1,24 @@
 import QRCode from 'qrcode';
 
-const QR_IMAGE_SIZE_RATIO = 0.92;
-const POSTER_QR_SIZE_RATIO = 0.98;
+export const QR_QUIET_ZONE = 2;
+export const QR_PANEL_MAX_WIDTH_RATIO = 0.615;
+export const QR_PANEL_CENTER_Y_RATIO = 0.569;
+export const QR_BORDER_WIDTH_RATIO = 0.003;
+export const QR_LOGO_WIDTH_RATIO = 0.19;
+export const QR_LOGO_PADDING_RATIO = 0.1;
+
+const POSTER_SCALE = 3;
+const QR_BORDER_COLOR = '#02a64f';
+const QR_RENDERER_COLOR = {dark: '#000000', light: '#FFFFFF'};
 
 function loadImage(source, description) {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    const resolvedSource = new URL(source, window.location.href);
+    if (['http:', 'https:'].includes(resolvedSource.protocol)
+      && resolvedSource.origin !== window.location.origin) {
+      image.crossOrigin = 'anonymous';
+    }
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error(`Could not load ${description}.`));
     image.src = source;
@@ -35,93 +48,196 @@ function canvasToPng(canvas, description) {
   });
 }
 
-export function calculatePosterQrLayout(imageWidth, imageHeight, area) {
-  if (![imageWidth, imageHeight, area?.x, area?.y, area?.width, area?.height]
-    .every(Number.isFinite)
-    || imageWidth <= 0 || imageHeight <= 0 || area.width <= 0 || area.height <= 0) {
-    throw new Error('QR image and poster frame dimensions must be positive.');
+export function createQrRenderPlan(qrUrl, posterWidth) {
+  if (typeof qrUrl !== 'string' || !qrUrl.trim()) {
+    throw new Error('Table QR URL is missing.');
+  }
+  if (!Number.isFinite(posterWidth) || posterWidth <= 0) {
+    throw new Error('Poster width must be positive.');
   }
 
-  const sourceSize = Math.min(imageWidth, imageHeight) * QR_IMAGE_SIZE_RATIO;
-  const destinationSize = Math.min(area.width, area.height) * POSTER_QR_SIZE_RATIO;
+  const qr = QRCode.create(qrUrl, {errorCorrectionLevel: 'H'});
+  const moduleCount = qr.modules.size;
+  const totalModuleCount = moduleCount + QR_QUIET_ZONE * 2;
+  const maxPanelSide = Math.round(posterWidth * QR_PANEL_MAX_WIDTH_RATIO);
+  const borderWidth = Math.max(1, Math.round(posterWidth * QR_BORDER_WIDTH_RATIO));
+  const moduleSize = Math.floor((maxPanelSide - borderWidth * 2) / totalModuleCount);
+  if (moduleSize < 1) throw new Error('Table QR URL is too long to render.');
+
+  const qrSize = totalModuleCount * moduleSize;
+  const panelSide = qrSize + borderWidth * 2;
+  const dataAreaWidth = moduleCount * moduleSize;
+  const logoWidth = dataAreaWidth * QR_LOGO_WIDTH_RATIO;
+  const logoCircleSize = logoWidth * (1 + QR_LOGO_PADDING_RATIO * 2);
+
   return {
-    sourceX: (imageWidth - sourceSize) / 2,
-    sourceY: (imageHeight - sourceSize) / 2,
-    sourceSize,
-    destinationX: area.x + (area.width - destinationSize) / 2,
-    destinationY: area.y + (area.height - destinationSize) / 2,
-    destinationSize,
+    posterWidth,
+    maxPanelSide,
+    borderWidth,
+    moduleCount,
+    totalModuleCount,
+    moduleSize,
+    qrSize,
+    panelSide,
+    logoWidth,
+    logoCircleSize,
+    outerRadius: Math.round(posterWidth * 0.012),
+    innerRadius: 22,
+    options: {
+      width: qrSize,
+      margin: QR_QUIET_ZONE,
+      errorCorrectionLevel: 'H',
+      color: QR_RENDERER_COLOR,
+    },
   };
 }
 
-export async function createTableQrImage(qrUrl) {
-  if (!qrUrl) throw new Error('Table QR URL is missing.');
+export function calculatePosterQrPanel(posterWidth, posterHeight, plan) {
+  if (![posterWidth, posterHeight, plan?.panelSide].every(Number.isFinite)
+    || posterWidth <= 0 || posterHeight <= 0 || plan.panelSide <= 0
+    || plan.panelSide > posterWidth * QR_PANEL_MAX_WIDTH_RATIO + 1) {
+    throw new Error('Poster dimensions must be positive and fit the QR panel.');
+  }
 
-  const canvasSize = 1800;
-  const qrSize = canvasSize * QR_IMAGE_SIZE_RATIO;
-  const qrDataUrl = await QRCode.toDataURL(qrUrl, {
-    width: qrSize,
-    margin: 4,
-    errorCorrectionLevel: 'H',
-    color: { dark: '#000000', light: '#FFFFFF' },
-  });
-  const [qrImage, logo] = await Promise.all([
-    loadImage(qrDataUrl, 'the table QR code'),
-    loadImage(`${import.meta.env.BASE_URL}logo.png`, 'the cafe logo'),
-  ]);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasSize;
-  canvas.height = canvasSize;
-
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Could not prepare the table QR image.');
-
-  context.fillStyle = '#07553e';
-  drawRoundedRect(context, 0, 0, canvas.width, canvas.height, canvasSize * 0.068333);
-  context.fill();
-  context.fillStyle = '#ffffff';
-  drawRoundedRect(
-    context,
-    canvasSize * 0.02,
-    canvasSize * 0.02,
-    canvas.width - canvasSize * 0.04,
-    canvas.height - canvasSize * 0.04,
-    canvasSize * 0.051667,
-  );
-  context.fill();
-  context.imageSmoothingEnabled = false;
-  const qrOffset = (canvasSize - qrSize) / 2;
-  context.drawImage(qrImage, qrOffset, qrOffset, qrSize, qrSize);
-
-  const logoCircleSize = qrSize * 0.17;
-  const logoSize = qrSize * 0.15;
-  const center = canvas.width / 2;
-  context.beginPath();
-  context.arc(center, center, logoCircleSize / 2, 0, Math.PI * 2);
-  context.fillStyle = '#ffffff';
-  context.fill();
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(logo, center - logoSize / 2, center - logoSize / 2, logoSize, logoSize);
-
-  return canvas.toDataURL('image/png');
+  return {
+    x: Math.round((posterWidth - plan.panelSide) / 2),
+    y: Math.round(posterHeight * QR_PANEL_CENTER_Y_RATIO - plan.panelSide / 2),
+    width: plan.panelSide,
+    height: plan.panelSide,
+  };
 }
 
-export async function generateTablePoster(table, qrImageDataUrl) {
+function paintQrPanel(context, panel, qrImage, plan) {
+  context.fillStyle = QR_BORDER_COLOR;
+  drawRoundedRect(context, panel.x, panel.y, panel.width, panel.height, plan.outerRadius);
+  context.fill();
+
+  const whiteX = panel.x + plan.borderWidth;
+  const whiteY = panel.y + plan.borderWidth;
+  const whiteSize = panel.width - plan.borderWidth * 2;
+  context.fillStyle = '#FFFFFF';
+  drawRoundedRect(context, whiteX, whiteY, whiteSize, whiteSize, plan.innerRadius);
+  context.fill();
+
+  context.imageSmoothingEnabled = false;
+  context.drawImage(qrImage, whiteX, whiteY, plan.qrSize, plan.qrSize);
+}
+
+function clearLegacyTemplateQrArea(context, template, canvas, panel) {
+  const left = template.naturalWidth * 0.105;
+  const right = template.naturalWidth * 0.895;
+  const top = template.naturalHeight * 0.36;
+  const bottom = template.naturalHeight * 0.78;
+  const scaleX = canvas.width / template.naturalWidth;
+  const scaleY = canvas.height / template.naturalHeight;
+
+  context.drawImage(
+    template,
+    left,
+    top,
+    right - left,
+    1,
+    left * scaleX,
+    top * scaleY,
+    (right - left) * scaleX,
+    panel.y - top * scaleY,
+  );
+  context.drawImage(
+    template,
+    left,
+    bottom,
+    right - left,
+    1,
+    left * scaleX,
+    panel.y + panel.height,
+    (right - left) * scaleX,
+    bottom * scaleY - (panel.y + panel.height),
+  );
+
+  const leftBackground = context.createLinearGradient(0, panel.y, 0, panel.y + panel.height);
+  leftBackground.addColorStop(0, '#f8fdfc');
+  leftBackground.addColorStop(1, '#eaf9f4');
+  context.fillStyle = leftBackground;
+  context.fillRect(left * scaleX, panel.y, panel.x - left * scaleX, panel.height);
+
+  const panelRight = panel.x + panel.width;
+  const rightBackground = context.createLinearGradient(0, panel.y, 0, panel.y + panel.height);
+  rightBackground.addColorStop(0, '#f6fdfb');
+  rightBackground.addColorStop(1, '#e8f8f2');
+  context.fillStyle = rightBackground;
+  context.fillRect(panelRight, panel.y, right * scaleX - panelRight, panel.height);
+}
+
+export async function createTableQrImage(qrUrl) {
+  const template = await loadImage(
+    `${import.meta.env.BASE_URL}qr-poster-template.png`,
+    'the QR poster template',
+  );
+  const posterWidth = template.naturalWidth * POSTER_SCALE;
+  const plan = createQrRenderPlan(qrUrl, posterWidth);
+  const [qrDataUrl, logo] = await Promise.all([
+    QRCode.toDataURL(qrUrl, plan.options),
+    loadImage(`${import.meta.env.BASE_URL}logo.png`, 'the cafe logo'),
+  ]);
+  const qrImage = await loadImage(qrDataUrl, 'the table QR code');
+
+  const qrCanvas = document.createElement('canvas');
+  qrCanvas.width = plan.qrSize;
+  qrCanvas.height = plan.qrSize;
+  const qrContext = qrCanvas.getContext('2d');
+  if (!qrContext) throw new Error('Could not prepare the table QR image.');
+  qrContext.imageSmoothingEnabled = false;
+  qrContext.drawImage(qrImage, 0, 0, plan.qrSize, plan.qrSize);
+
+  const center = plan.qrSize / 2;
+  qrContext.beginPath();
+  qrContext.arc(center, center, plan.logoCircleSize / 2, 0, Math.PI * 2);
+  qrContext.fillStyle = '#FFFFFF';
+  qrContext.fill();
+  qrContext.save();
+  qrContext.clip();
+  qrContext.imageSmoothingEnabled = true;
+  qrContext.imageSmoothingQuality = 'high';
+  qrContext.drawImage(
+    logo,
+    center - plan.logoWidth / 2,
+    center - plan.logoWidth / 2,
+    plan.logoWidth,
+    plan.logoWidth,
+  );
+  qrContext.restore();
+
+  const panelCanvas = document.createElement('canvas');
+  panelCanvas.width = plan.panelSide;
+  panelCanvas.height = plan.panelSide;
+  const panelContext = panelCanvas.getContext('2d');
+  if (!panelContext) throw new Error('Could not prepare the table QR panel.');
+  const panel = {x: 0, y: 0, width: plan.panelSide, height: plan.panelSide};
+  paintQrPanel(panelContext, panel, qrCanvas, plan);
+
+  return {
+    image: panelCanvas.toDataURL('image/png'),
+    codeImage: qrCanvas.toDataURL('image/png'),
+    plan,
+  };
+}
+
+export async function generateTablePoster(table, qr) {
   const tableName = String(table?.table_name || table?.name || '').trim();
   if (!tableName) throw new Error('Table name is required to generate a poster.');
-  if (!qrImageDataUrl) throw new Error('Table QR image is missing.');
+  if (!qr?.codeImage || !qr.plan) throw new Error('Table QR image is missing.');
 
   const templateUrl = `${import.meta.env.BASE_URL}qr-poster-template.png`;
   const [template, qrImage] = await Promise.all([
     loadImage(templateUrl, 'the QR poster template'),
-    loadImage(qrImageDataUrl, 'the table QR image'),
+    loadImage(qr.codeImage, 'the table QR image'),
   ]);
-  const posterScale = 3;
   const canvas = document.createElement('canvas');
-  canvas.width = template.naturalWidth * posterScale;
-  canvas.height = template.naturalHeight * posterScale;
+  canvas.width = template.naturalWidth * POSTER_SCALE;
+  canvas.height = template.naturalHeight * POSTER_SCALE;
+  if (canvas.width !== qr.plan.posterWidth) {
+    throw new Error('Poster template dimensions changed; regenerate the table QR.');
+  }
 
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not prepare the QR poster canvas.');
@@ -129,36 +245,9 @@ export async function generateTablePoster(table, qrImageDataUrl) {
   context.imageSmoothingQuality = 'high';
   context.drawImage(template, 0, 0, canvas.width, canvas.height);
 
-  const qrArea = {
-    x: canvas.width * 0.125,
-    y: canvas.height * 0.374,
-    width: canvas.width * 0.75,
-    height: canvas.height * 0.392,
-  };
-  context.fillStyle = '#ffffff';
-  drawRoundedRect(
-    context,
-    qrArea.x,
-    qrArea.y,
-    qrArea.width,
-    qrArea.height,
-    canvas.width * 0.015625,
-  );
-  context.fill();
-
-  const qrLayout = calculatePosterQrLayout(qrImage.naturalWidth, qrImage.naturalHeight, qrArea);
-  context.imageSmoothingEnabled = false;
-  context.drawImage(
-    qrImage,
-    qrLayout.sourceX,
-    qrLayout.sourceY,
-    qrLayout.sourceSize,
-    qrLayout.sourceSize,
-    qrLayout.destinationX,
-    qrLayout.destinationY,
-    qrLayout.destinationSize,
-    qrLayout.destinationSize,
-  );
+  const panel = calculatePosterQrPanel(canvas.width, canvas.height, qr.plan);
+  clearLegacyTemplateQrArea(context, template, canvas, panel);
+  paintQrPanel(context, panel, qrImage, qr.plan);
 
   const poster = await canvasToPng(canvas, 'the QR poster');
   const objectUrl = URL.createObjectURL(poster);

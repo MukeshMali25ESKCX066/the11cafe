@@ -263,9 +263,10 @@ function TablesManagement({api, role}) {
     setMessage('');
     try {
       const result = await api(`/tables/${table.id}/qr`);
-      const image = await createTableQrImage(result.url);
-      setQr({tableId: table.id, url: result.url, image});
-      await generateTablePoster(table, image);
+      const generatedQr = await createTableQrImage(result.url);
+      const qrData = {tableId: table.id, url: result.url, ...generatedQr};
+      setQr(qrData);
+      await generateTablePoster(table, qrData);
       setMessage(`${table.table_name} QR poster downloaded.`);
     } catch (requestError) {
       setError(requestError.message);
@@ -278,9 +279,9 @@ function TablesManagement({api, role}) {
       const result = qr?.tableId === selectedTable.id
         ? qr
         : await api(`/tables/${selectedTable.id}/qr`);
-      const image = result.image || await createTableQrImage(result.url);
+      const generatedQr = result.codeImage ? result : await createTableQrImage(result.url);
       const link = document.createElement('a');
-      link.href = image;
+      link.href = generatedQr.image;
       link.download = `${selectedTable.table_name.replace(/\s+/g, '-').toLowerCase()}-qr.png`;
       link.click();
       setError('');
@@ -293,10 +294,14 @@ function TablesManagement({api, role}) {
     if (!selectedTable) return setError('Select a table first.');
     try {
       const result = await api(`/tables/${selectedTable.id}/qr`);
-      const image = qr?.tableId === selectedTable.id
-        ? qr.image
-        : await createTableQrImage(result.url);
-      setQr({tableId: selectedTable.id, url: result.url, image});
+      const qrData = qr?.tableId === selectedTable.id
+        ? qr
+        : {
+          tableId: selectedTable.id,
+          url: result.url,
+          ...await createTableQrImage(result.url),
+        };
+      setQr(qrData);
       window.setTimeout(() => window.print(), 250);
       setError('');
     } catch (requestError) {
@@ -975,7 +980,7 @@ function TablesManagement({api, role}) {
               const table = tables.find(item => item.id === qr.tableId);
               if (!table) return setError('Table not found.');
               try {
-                await generateTablePoster(table, qr.image);
+                await generateTablePoster(table, qr);
                 setMessage(`${table.table_name} QR poster downloaded.`);
               } catch (requestError) {
                 setError(requestError.message);

@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "test:qr": "node --test src/qrPoster.test.js",
+    "test:seo": "node --test server/seo.test.js"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",
@@ -17,5 +19,9 @@
     "react-router-dom": "^6.28.1",
     "socket.io-client": "^4.8.4",
     "vite": "^6.0.5"
+  },
+  "devDependencies": {
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0"
   }
 }
