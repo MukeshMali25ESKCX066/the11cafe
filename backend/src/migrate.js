@@ -104,7 +104,7 @@ try {
   await ensureColumn('bills', 'cafe_id', 'INT NOT NULL DEFAULT 1');
   await ensureColumn('bills', 'customer_id', 'BIGINT NULL');
   await ensureColumn('bills', 'amount_due', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
-  await pool.query("ALTER TABLE bills MODIFY COLUMN payment_status ENUM('UNPAID','DUE','PARTIAL','PAID') NOT NULL DEFAULT 'UNPAID'");
+  await pool.query("ALTER TABLE bills MODIFY COLUMN payment_status ENUM('UNPAID','DUE','PARTIAL','PAID','NOT_REQUIRED') NOT NULL DEFAULT 'UNPAID'");
   await pool.query(
     'UPDATE bills SET amount_due=GREATEST(grand_total-paid_amount,0) WHERE amount_due=0 AND payment_status IN (\'UNPAID\',\'DUE\',\'PARTIAL\')'
   );
@@ -126,6 +126,7 @@ try {
   await ensureForeignKey('payments', 'fk_payments_order_payment_request', 'FOREIGN KEY (order_payment_request_id) REFERENCES order_payment_requests(id)');
   await ensureForeignKey('payments', 'fk_payments_order', 'FOREIGN KEY (order_id) REFERENCES orders(id)');
   await ensureIndex('bills', 'idx_bills_cafe_customer_status', 'INDEX idx_bills_cafe_customer_status(cafe_id,customer_id,payment_status)');
+  await ensureIndex('bills', 'idx_bills_payment_status_paid_at', 'INDEX idx_bills_payment_status_paid_at(payment_status,paid_at)');
   await ensureIndex('payments', 'uq_payments_cafe_idempotency', 'UNIQUE KEY uq_payments_cafe_idempotency(cafe_id,idempotency_key)');
   await ensureIndex('payments', 'uq_payments_order_payment_request', 'UNIQUE KEY uq_payments_order_payment_request(order_payment_request_id)');
   await ensureIndex('payments', 'idx_payments_cafe_verified', 'INDEX idx_payments_cafe_verified(cafe_id,verified_at,method)');

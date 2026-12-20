@@ -224,14 +224,9 @@ function Menu() {
 
   }, [menuData]);
 
-  useEffect(() => {
-
-    if (activeCategory !== "all"
-      && !categories.some((category) => category.id === activeCategory)) {
-      setActiveCategory("all");
-    }
-
-  }, [activeCategory, categories]);
+  const selectedCategory = categories.some(
+    (category) => category.id === activeCategory
+  ) ? activeCategory : "all";
 
   // ========================================
   // SEARCH AND CATEGORY FILTER
@@ -243,10 +238,10 @@ function Menu() {
 
     // Category Filter
 
-    if (activeCategory !== "all") {
+    if (selectedCategory !== "all") {
 
       result = result.filter(
-        (item) => item.category === activeCategory
+        (item) => item.category === selectedCategory
       );
 
     }
@@ -320,7 +315,7 @@ function Menu() {
 
     return result;
 
-  }, [activeCategory, searchQuery, sortBy, menuData, categories]);
+  }, [selectedCategory, searchQuery, sortBy, menuData, categories]);
 
   // ========================================
   // VISIBLE FOOD ITEMS
@@ -485,7 +480,7 @@ function Menu() {
       scope: menuRef,
 
       dependencies: [
-        activeCategory,
+        selectedCategory,
         searchQuery,
         sortBy,
         visibleCount,
@@ -505,7 +500,6 @@ function Menu() {
 
     <section
       className="menu-section"
-      id="menu"
       ref={menuRef}
     >
 
@@ -673,7 +667,7 @@ function Menu() {
               type="button"
               key={category.id}
               className={`category-btn ${
-                activeCategory === category.id
+                selectedCategory === category.id
                   ? "category-active"
                   : ""
               }`}
@@ -681,7 +675,7 @@ function Menu() {
                 handleCategoryChange(category.id)
               }
               aria-pressed={
-                activeCategory === category.id
+                selectedCategory === category.id
               }
             >
 
@@ -737,7 +731,7 @@ function Menu() {
 
           </p>
 
-          {(activeCategory !== "all" ||
+          {(selectedCategory !== "all" ||
             searchQuery ||
             sortBy !== "default") && (
 

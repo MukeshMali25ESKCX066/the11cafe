@@ -33,7 +33,7 @@ function BurgerSection() {
     {
       id: "top-bun",
       name: "Sesame Bun",
-      image: "/images/burger/top-bun.png",
+      image: "/images/burger/top-bun.webp",
       zIndex: 7,
       position: -27,
       explode: -40,
@@ -44,7 +44,7 @@ function BurgerSection() {
     {
       id: "lettuce",
       name: "Fresh Lettuce",
-      image: "/images/burger/lettuce.png",
+      image: "/images/burger/lettuce.webp",
       zIndex: 6,
       position: -13,
       explode: -28,
@@ -55,7 +55,7 @@ function BurgerSection() {
     {
       id: "tomato",
       name: "Fresh Tomato",
-      image: "/images/burger/tomato.png",
+      image: "/images/burger/tomato.webp",
       zIndex: 5,
       position: -7,
       explode: -15,
@@ -66,7 +66,7 @@ function BurgerSection() {
     {
       id: "cheese",
       name: "Cheddar Cheese",
-      image: "/images/burger/cheese.png",
+      image: "/images/burger/cheese.webp",
       zIndex: 4,
       position: 0,
       explode: 0,
@@ -77,7 +77,7 @@ function BurgerSection() {
     {
       id: "patty",
       name: "Crispy Veg Patty",
-      image: "/images/burger/patty.png",
+      image: "/images/burger/patty.webp",
       zIndex: 3,
       position: 8,
       explode: 16,
@@ -88,7 +88,7 @@ function BurgerSection() {
     {
       id: "onion",
       name: "Fresh Onion",
-      image: "/images/burger/onion.png",
+      image: "/images/burger/onion.webp",
       zIndex: 2,
       position: 17,
       explode: 28,
@@ -99,7 +99,7 @@ function BurgerSection() {
     {
       id: "bottom-bun",
       name: "Toasted Bun",
-      image: "/images/burger/bottom-bun.png",
+      image: "/images/burger/bottom-bun.webp",
       zIndex: 1,
       position: 26,
       explode: 40,
@@ -454,7 +454,6 @@ function BurgerSection() {
 
     <section
       className="burger-section"
-      id="burger"
       ref={sectionRef}
     >
 
@@ -652,7 +651,8 @@ function BurgerSection() {
                   alt=""
                   className="burger-layer-image"
                   draggable="false"
-                  loading="eager"
+                  loading="lazy"
+                  decoding="async"
                 />
 
               </div>

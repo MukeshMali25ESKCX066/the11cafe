@@ -30,7 +30,7 @@ const galleryImages = [
   {
     id: 1,
     name: "Special Pizza",
-    image: "/images/gallery/pizza.png",
+    image: "/images/gallery/pizza.webp",
     category: "Pizza",
     price: 220,
   },
@@ -38,7 +38,7 @@ const galleryImages = [
   {
     id: 2,
     name: "Cold Coffee with Ice Cream",
-    image: "/images/gallery/coffee.png",
+    image: "/images/gallery/coffee.webp",
     category: "Beverages",
     price: 90,
   },
@@ -46,7 +46,7 @@ const galleryImages = [
   {
     id: 3,
     name: "Cheese Burger",
-    image: "/images/gallery/burger.png",
+    image: "/images/gallery/burger.webp",
     category: "Burger",
     price: 70,
   },
@@ -54,7 +54,7 @@ const galleryImages = [
   {
     id: 4,
     name: "Special Tandoori Chai",
-    image: "/images/gallery/chai.png",
+    image: "/images/gallery/chai.webp",
     category: "Chai",
     price: 40,
   },
@@ -62,7 +62,7 @@ const galleryImages = [
   {
     id: 5,
     name: "Veg Cheese Sandwich",
-    image: "/images/gallery/sandwich.png",
+    image: "/images/gallery/sandwich.webp",
     category: "Sandwich",
     price: 70,
   },
@@ -70,7 +70,7 @@ const galleryImages = [
   {
     id: 6,
     name: "Peri Peri Fries",
-    image: "/images/gallery/fries.png",
+    image: "/images/gallery/fries.webp",
     category: "Fries",
     price: 90,
   },
@@ -78,7 +78,7 @@ const galleryImages = [
   {
     id: 7,
     name: "Oreo Shake",
-    image: "/images/gallery/oreo.png",
+    image: "/images/gallery/oreo.webp",
     category: "Shakes",
     price: 120,
   },
@@ -86,7 +86,7 @@ const galleryImages = [
   {
     id: 8,
     name: "Cheese Maggi",
-    image: "/images/gallery/maggi.png",
+    image: "/images/gallery/maggi.webp",
     category: "Maggi",
     price: 80,
   },
@@ -94,7 +94,7 @@ const galleryImages = [
   {
     id: 9,
     name: "Cheese Garlic Bread",
-    image: "/images/gallery/garlic-bread.png",
+    image: "/images/gallery/garlic-bread.webp",
     category: "Garlic Bread",
     price: 130,
   },
@@ -674,7 +674,6 @@ function Gallery() {
 
     <section
       className="gallery-section"
-      id="gallery"
       ref={sectionRef}
     >
 

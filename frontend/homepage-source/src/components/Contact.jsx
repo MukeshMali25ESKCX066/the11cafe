@@ -274,7 +274,6 @@ function Contact() {
 
     <section
       className="contact-section"
-      id="contact"
       ref={sectionRef}
     >
 

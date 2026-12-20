@@ -1,7 +1,11 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {createTableQrImage, generateTablePoster} from './qrPoster';
+import './tables.css';
+import './tables-location.css';
+import './tables-theme.css';
 import './tables-session.css';
+import './qr-poster.css';
 
 const apiBaseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const money = value => `₹${Number(value || 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}`;
@@ -93,12 +97,14 @@ function TablesManagement({api, role}) {
   const [selectedId, setSelectedId] = useState(null);
   const [session, setSession] = useState(null);
   const sessionRequestVersion = useRef(0);
+  const overviewPaymentsRef = useRef(null);
   const [sessionError, setSessionError] = useState('');
   const [sessionLoading, setSessionLoading] = useState(false);
   const [tableLoading, setTableLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [panelView, setPanelView] = useState('overview');
+  const [expandedOrderId, setExpandedOrderId] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [tableName, setTableName] = useState('');
   const [area, setArea] = useState('INDOOR');
@@ -190,10 +196,14 @@ function TablesManagement({api, role}) {
   }, {});
   const pendingOrderPayments = orderPaymentRequests.filter(request => paymentPendingStatuses.includes(request.status));
   const pendingAmount = pendingOrderPayments.reduce((total, request) => total + Number(request.amount || 0), 0);
-  const pendingFinalPayment = session && paymentRequestStatuses.includes(session.payment_request_status);
+  const pendingFinalPayment = session
+    && ['AWAITING_METHOD', ...paymentRequestStatuses].includes(session.payment_request_status)
+    && Number(session.amount_due) > 0;
+  const pendingPaymentTotal = pendingAmount + (pendingFinalPayment ? Number(session.amount_due || 0) : 0);
   const outstanding = Number(session?.closure_readiness?.outstandingBalance ??
     session?.amount_due ?? session?.grand_total ?? 0);
   const sessionOrders = session?.orders || [];
+  const newOrderCount = sessionOrders.filter(order => order.status === 'NEW').length;
   const billOrders = sessionOrders.filter(order => order.status !== 'CANCELLED');
   const statusCounts = {
     served: sessionOrders.filter(order => order.status === 'SERVED').length,
@@ -205,6 +215,7 @@ function TablesManagement({api, role}) {
   function selectTable(table) {
     setSelectedId(table.id);
     setPanelView('overview');
+    setExpandedOrderId(null);
     loadSession(table.session_id);
     setMessage('');
   }
@@ -326,6 +337,38 @@ function TablesManagement({api, role}) {
     );
   }
 
+  async function acceptPendingOrders() {
+    const ordersToAccept = sessionOrders.filter(order => order.status === 'NEW');
+    if (!ordersToAccept.length || busy) return;
+    const estimateValue = window.prompt('Estimated preparation time for these orders in minutes (1–240):', '15');
+    if (estimateValue === null) return;
+    const estimatedMinutes = Number(estimateValue);
+    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1 || estimatedMinutes > 240) {
+      setError('Enter an estimated preparation time from 1 to 240 minutes.');
+      return;
+    }
+
+    await runAction(async () => {
+      const failures = [];
+      let accepted = 0;
+      for (const order of ordersToAccept) {
+        try {
+          await api(`/orders/${order.id}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({status: 'ACCEPTED', estimated_minutes: estimatedMinutes})
+          });
+          accepted += 1;
+        } catch (requestError) {
+          failures.push(`#${order.order_number || order.slip_no}: ${requestError.message}`);
+        }
+      }
+      return {accepted, failures};
+    }, result => {
+      const summary = `${result.accepted} of ${ordersToAccept.length} pending order(s) accepted.`;
+      return result.failures.length ? `${summary} ${result.failures.join(' ')}` : summary;
+    });
+  }
+
   async function requestFinalBill() {
     if (!session?.session_id) return;
     await runAction(
@@ -398,7 +441,10 @@ function TablesManagement({api, role}) {
 
   async function closeSession() {
     if (!session?.closure_readiness?.eligible || role !== 'ADMIN') return;
-    if (!window.confirm(`Close ${session.table_name}? All orders are complete and the bill is settled.`)) return;
+    const confirmation = zeroAmountEligible
+      ? `Close ${session.table_name}? This is a ₹0 session; no payment is required.`
+      : `Close ${session.table_name}? All orders are complete and the bill is settled.`;
+    if (!window.confirm(confirmation)) return;
     await runAction(
       () => api(`/admin/sessions/${session.session_id}/close`, {
         method: 'POST',
@@ -409,7 +455,12 @@ function TablesManagement({api, role}) {
   }
 
   function printBill() {
-    window.print();
+    if (panelView !== 'bill') setPanelView('bill');
+    window.setTimeout(() => window.print(), 100);
+  }
+
+  function focusOverviewPayments() {
+    overviewPaymentsRef.current?.scrollIntoView({block: 'nearest', behavior: 'smooth'});
   }
 
   function shareBill() {
@@ -433,6 +484,7 @@ function TablesManagement({api, role}) {
     && paymentRequestStatuses.includes(session?.payment_request_status);
   const canRequestBill = session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at;
   const canClose = role === 'ADMIN' && Boolean(session?.closure_readiness?.eligible);
+  const zeroAmountEligible = Boolean(session?.closure_readiness?.zeroAmountEligible);
   const orderPaymentStatus = order => {
     const request = orderPaymentRequests.find(item => Number(item.order_id) === Number(order.id));
     if (request) return request.status;
@@ -465,7 +517,11 @@ function TablesManagement({api, role}) {
     if (!sessionOrders.length) return <p className="session-empty">No orders belong to this active session.</p>;
     return <div className="session-order-list">
       {sessionOrders.map(order => (
-        <details className="session-order-card" key={order.id}>
+        <details className="session-order-card" key={order.id} open={expandedOrderId === order.id}
+          onToggle={event => {
+            if (event.currentTarget.open) setExpandedOrderId(order.id);
+            else if (expandedOrderId === order.id) setExpandedOrderId(null);
+          }}>
           <summary>
             <span className="session-order-id">#{order.order_number || order.slip_no}</span>
             <span className="session-order-summary">{order.items.length} item{order.items.length === 1 ? '' : 's'} · {formatDateTime(order.created_at)}</span>
@@ -523,6 +579,7 @@ function TablesManagement({api, role}) {
       customerReference: request.customer_reference,
       proofId: request.proof_id,
       requestedAt: request.requested_at,
+      submittedAt: request.submitted_at,
       rejectionReason: request.rejection_reason,
       finalBill: false,
       request
@@ -531,6 +588,69 @@ function TablesManagement({api, role}) {
   }
 
   const paymentRequests = renderPaymentRequests();
+  const visiblePaymentRequests = paymentRequests.filter(request => !['VERIFIED', 'RECEIVED'].includes(request.status));
+
+  function renderPaymentTransactions() {
+    return <>
+      {visiblePaymentRequests.map(request => {
+        const canVerifyOrder = role === 'ADMIN' && !request.finalBill
+          && session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at
+          && ['SUBMITTED', 'CASH_PENDING'].includes(request.status);
+        const canRejectOrder = role === 'ADMIN' && !request.finalBill
+          && session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at
+          && ['SUBMITTED', 'CASH_PENDING'].includes(request.status);
+        const canVerifyFinal = request.finalBill && finalPaymentCanBeVerified;
+        const canRejectFinal = request.finalBill && finalPaymentCanBeRejected;
+        return <article className="session-payment-card" key={request.key}>
+          <div className="session-payment-top">
+            <b>{request.finalBill ? 'Final bill payment' : `Order ${request.orderNumber || request.orderId || 'payment'}`}</b>
+            <span className={`session-status-chip ${String(request.status || 'pending').toLowerCase()}`}>{formatStatus(request.status)}</span>
+          </div>
+          <div className="session-payment-details">
+            <span>{request.method || 'Method not selected'} · {money(request.amount)}</span>
+            <span>{request.submittedAt ? 'Submitted' : 'Requested'}: {formatDateTime(request.submittedAt || request.requestedAt)}</span>
+            {request.customerReference && <span>UTR / customer ref: {request.customerReference}</span>}
+            {request.reference && <span>Payment request reference: {request.reference}</span>}
+            {request.rejectionReason && <span>Reason: {request.rejectionReason}</span>}
+          </div>
+          {request.proofId
+            ? <PaymentProof proofId={request.proofId}/>
+            : <p className="session-payment-proof-note">No payment proof submitted.</p>}
+          {(canVerifyOrder || canRejectOrder) && <div className="session-payment-actions">
+            {canRejectOrder && <button type="button" disabled={busy} onClick={() => rejectOrderPayment(request.request)}>Reject payment</button>}
+            {canVerifyOrder && <button type="button" disabled={busy} onClick={() => verifyOrderPayment(request.request)}>
+              {request.method === 'CASH' ? 'Mark Cash Received & Accept' : 'Verify UPI & Accept'}
+            </button>}
+          </div>}
+          {(canVerifyFinal || canRejectFinal) && <div className="session-payment-actions">
+            {canRejectFinal && <button type="button" disabled={busy} onClick={rejectFinalPayment}>Reject payment</button>}
+            {canVerifyFinal && <button type="button" disabled={busy} onClick={verifyFinalPayment}>
+              {request.method === 'CASH' ? 'Mark Cash Received' : 'Verify UPI Payment'}
+            </button>}
+          </div>}
+          {!request.finalBill && !['SUBMITTED', 'CASH_PENDING'].includes(request.status)
+            && paymentPendingStatuses.includes(request.status)
+            && <p className="session-payment-note">Waiting for the customer to submit payment details.</p>}
+          {request.finalBill && request.status === 'AWAITING_METHOD'
+            && <p className="session-payment-note">Waiting for the customer to choose a payment method.</p>}
+        </article>;
+      })}
+      {verifiedPayments.length > 0 && <section className="session-verified-list">
+        <h4>Verified transactions</h4>
+        {verifiedPayments.map(payment => (
+          <div key={payment.id}>
+            <span>Payment #{payment.id} · {payment.payment_type === 'ORDER' ? `Order ${payment.order_number || payment.order_id}` : 'Session payment'} · {payment.method}</span>
+            <b>{money(payment.amount)}</b>
+            <small>{payment.external_reference ? `UTR ${payment.external_reference} · ` : ''}{formatDateTime(payment.verified_at)}</small>
+          </div>
+        ))}
+      </section>}
+      {!visiblePaymentRequests.length && !verifiedPayments.length
+        && <p className="session-empty">No payment requests or verified transactions for this session.</p>}
+      <p className="session-payment-note">UPI returns, UTRs, and screenshots are not proof of receipt. Verify the actual bank or UPI credit before approving.</p>
+    </>;
+  }
+
   const sessionContent = () => {
     if (sessionLoading) return <p className="session-empty">Loading this session…</p>;
     if (!session) return <p className="session-empty">This table has no active session. Previous sessions remain available in Session History.</p>;
@@ -569,62 +689,10 @@ function TablesManagement({api, role}) {
       <div className="session-payment-breakdown">
         <div><span>Verified cash</span><b>{money(verifiedByMethod.CASH)}</b></div>
         <div><span>Verified UPI</span><b>{money(verifiedByMethod.UPI)}</b></div>
-        <div><span>Pending requests</span><b>{money(pendingAmount + (pendingFinalPayment ? Number(session.amount_due || 0) : 0))}</b></div>
+        <div><span>Pending requests</span><b>{money(pendingPaymentTotal)}</b></div>
         <div><span>Outstanding</span><b>{money(outstanding)}</b></div>
       </div>
-      {paymentRequests.map(request => {
-        const canVerifyOrder = role === 'ADMIN' && !request.finalBill
-          && session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at
-          && ['SUBMITTED', 'CASH_PENDING'].includes(request.status);
-        const canRejectOrder = role === 'ADMIN' && !request.finalBill
-          && ['SUBMITTED', 'CASH_PENDING'].includes(request.status);
-        const canVerifyFinal = request.finalBill && finalPaymentCanBeVerified;
-        const canRejectFinal = request.finalBill && finalPaymentCanBeRejected;
-        return <article className="session-payment-card" key={request.key}>
-          <div className="session-payment-top">
-            <b>{request.finalBill ? 'Final bill payment' : `Order ${request.orderNumber || request.orderId || 'payment'}`}</b>
-            <span className={`session-status-chip ${String(request.status || 'pending').toLowerCase()}`}>{formatStatus(request.status)}</span>
-          </div>
-          <div className="session-payment-details">
-            <span>{request.method || 'Method not selected'} · {money(request.amount)}</span>
-            <span>Requested: {formatDateTime(request.requestedAt)}</span>
-            {request.customerReference && <span>UTR / customer ref: {request.customerReference}</span>}
-            {request.reference && <span>Payment request reference: {request.reference}</span>}
-            {request.rejectionReason && <span>Reason: {request.rejectionReason}</span>}
-          </div>
-          <PaymentProof proofId={request.proofId}/>
-          {(canVerifyOrder || canRejectOrder) && <div className="session-payment-actions">
-            <button type="button" disabled={busy} onClick={() => rejectOrderPayment(request.request)}>Reject payment</button>
-            <button type="button" disabled={busy} onClick={() => verifyOrderPayment(request.request)}>
-              {request.method === 'CASH' ? 'Mark Cash Received & Accept' : 'Verify UPI & Accept'}
-            </button>
-          </div>}
-          {(canVerifyFinal || canRejectFinal) && <div className="session-payment-actions">
-            {canRejectFinal && <button type="button" disabled={busy} onClick={rejectFinalPayment}>Reject payment</button>}
-            {canVerifyFinal && <button type="button" disabled={busy} onClick={verifyFinalPayment}>
-              {request.method === 'CASH' ? 'Mark Cash Received' : 'Verify UPI Payment'}
-            </button>}
-          </div>}
-          {!request.finalBill && !['SUBMITTED', 'CASH_PENDING'].includes(request.status)
-            && paymentPendingStatuses.includes(request.status)
-            && <p className="session-payment-note">Waiting for the customer to submit payment details.</p>}
-          {request.finalBill && request.status === 'AWAITING_METHOD'
-            && <p className="session-payment-note">Waiting for the customer to choose a payment method.</p>}
-        </article>;
-      })}
-      {verifiedPayments.length > 0 && <section className="session-verified-list">
-        <h4>Verified transactions</h4>
-        {verifiedPayments.map(payment => (
-          <div key={payment.id}>
-            <span>Payment #{payment.id} · {payment.payment_type === 'ORDER' ? `Order ${payment.order_number || payment.order_id}` : 'Session payment'} · {payment.method}</span>
-            <b>{money(payment.amount)}</b>
-            <small>{payment.external_reference ? `UTR ${payment.external_reference} · ` : ''}{formatDateTime(payment.verified_at)}</small>
-          </div>
-        ))}
-      </section>}
-      {!paymentRequests.length && !verifiedPayments.length
-        && <p className="session-empty">No payment requests or verified transactions for this session.</p>}
-      <p className="session-payment-note">UPI returns, UTRs, and screenshots are not proof of receipt. Verify the actual bank or UPI credit before approving.</p>
+      {renderPaymentTransactions()}
     </>;
     if (panelView === 'actions') return <>
       <div className="session-section-heading"><h3>Session Actions</h3><span>{session.session_status === 'PAYMENT_REQUESTED' || session.final_bill_requested_at ? 'Billing' : 'Active'}</span></div>
@@ -646,42 +714,81 @@ function TablesManagement({api, role}) {
     </>;
 
     return <>
-      <div className="session-section-heading"><h3>Session Summary</h3><span>{session.session_status === 'PAYMENT_REQUESTED' || session.final_bill_requested_at ? 'Billing' : 'Active'}</span></div>
-      <div className="session-summary-grid">
-        <article><span>Duration</span><b>{formatDuration(session.session_duration_minutes)}</b></article>
-        <article><span>Total orders</span><b>{sessionOrders.length}</b></article>
-        <article><span>Total bill</span><b>{money(session.grand_total)}</b></article>
+      <div className="session-section-heading"><h3>Session Overview</h3><span>{session.session_status === 'PAYMENT_REQUESTED' || session.final_bill_requested_at ? 'Billing' : formatStatus(session.session_status)}</span></div>
+      <div className="session-overview-meta">
+        <span>Session #{session.session_id}</span>
+        <span>Started {formatDateTime(session.started_at)}</span>
+        <b>Live duration · {formatDuration(session.session_duration_minutes)}</b>
+        {session.customer_name && <span>Customer · {session.customer_name}{session.customer_mobile ? ` · ${session.customer_mobile}` : ''}</span>}
       </div>
-      <div className="session-overview-details">
-        <p><span>Session ID</span><b>#{session.session_id}</b></p>
-        <p><span>Started</span><b>{formatDateTime(session.started_at)}</b></p>
-        {session.customer_name && <p><span>Customer</span><b>{session.customer_name}{session.customer_mobile ? ` · ${session.customer_mobile}` : ''}</b></p>}
-        <p><span>Served</span><b>{statusCounts.served}</b></p>
-        <p><span>Preparing</span><b>{statusCounts.preparing}</b></p>
-        <p><span>Pending</span><b>{statusCounts.pending}</b></p>
-        <p><span>Cancelled</span><b>{statusCounts.cancelled}</b></p>
+      <div className="session-overview-metrics">
+        <article><span>Total orders</span><b>{sessionOrders.length}</b></article>
+        <article><span>Served</span><b>{statusCounts.served}</b></article>
+        <article><span>Preparing</span><b>{statusCounts.preparing}</b></article>
+        <article><span>Pending orders</span><b>{statusCounts.pending}</b></article>
+        <article><span>Cancelled</span><b>{statusCounts.cancelled}</b></article>
+        <article><span>Total bill</span><b>{money(session.grand_total)}</b></article>
+        <article><span>Paid amount</span><b>{money(session.paid_amount)}</b></article>
+        <article><span>Pending payment</span><b>{money(pendingPaymentTotal)}</b></article>
+        <article><span>Outstanding</span><b>{money(outstanding)}</b></article>
       </div>
       <div className="session-payment-breakdown compact">
         <div><span>Cash received</span><b>{money(verifiedByMethod.CASH)}</b></div>
         <div><span>UPI verified</span><b>{money(verifiedByMethod.UPI)}</b></div>
-        <div><span>Pending payments</span><b>{money(pendingAmount + (pendingFinalPayment ? Number(session.amount_due || 0) : 0))}</b></div>
-        <div><span>Outstanding</span><b>{money(outstanding)}</b></div>
       </div>
       <div className="session-overview-list">
-        <div className="session-section-heading"><h3>Session Orders</h3><button type="button" onClick={() => setPanelView('orders')}>View all ›</button></div>
-        {sessionOrders.slice(0, 3).map(order => (
-          <div className="session-overview-order" key={order.id}>
-            <b>#{order.order_number || order.slip_no}</b>
-            <span>{order.items.map(item => `${item.quantity} × ${item.item_name}`).join(' · ')}</span>
-            <strong>{money(order.total)}</strong>
-            <span className={`session-status-chip ${String(order.status).toLowerCase()}`}>{formatStatus(order.status)}</span>
-          </div>
+        <div className="session-section-heading"><h3>Recent Orders</h3><button type="button" onClick={() => setPanelView('orders')}>View All Orders ›</button></div>
+        {sessionOrders.slice(-3).reverse().map(order => (
+          <article className="session-overview-order-card" key={order.id}>
+            <div className="session-overview-order-heading">
+              <span><b>#{order.order_number || order.slip_no}</b><small>{formatDateTime(order.created_at)}</small></span>
+              <span><strong>{money(order.total)}</strong><i className={`session-status-chip ${String(order.status).toLowerCase()}`}>{formatStatus(order.status)}</i></span>
+            </div>
+            <ul>{order.items.map((item, index) => (
+              <li key={`${order.id}-${index}`}><span>{item.quantity} × {item.item_name}</span><b>{money(item.line_total)}</b></li>
+            ))}</ul>
+            <div className="session-overview-order-actions">
+              {renderOrderActions(order)}
+              <button type="button" onClick={() => {setExpandedOrderId(order.id); setPanelView('orders');}}>View Full Order</button>
+            </div>
+          </article>
         ))}
         {!sessionOrders.length && <p className="session-empty">No orders belong to this active session.</p>}
       </div>
-      {session.closure_readiness?.reasons?.length > 0 && (
-        <p className="session-closure-note">{session.closure_readiness.reasons[0]}</p>
-      )}
+      <section className="session-overview-payment-section" ref={overviewPaymentsRef}>
+        <div className="session-section-heading"><h3>Payment Details</h3><button type="button" onClick={() => setPanelView('payments')}>Payment History ›</button></div>
+        {zeroAmountEligible && <div className="zero-amount-notice" role="status">
+          <strong>₹0 – No Payment Required</strong>
+          <span>Session can be closed without payment verification.</span>
+        </div>}
+        <div className="session-payment-breakdown compact">
+          <div><span>Cash received</span><b>{money(verifiedByMethod.CASH)}</b></div>
+          <div><span>UPI verified</span><b>{money(verifiedByMethod.UPI)}</b></div>
+          <div><span>Pending payments</span><b>{money(pendingPaymentTotal)}</b></div>
+          <div><span>Outstanding</span><b>{money(outstanding)}</b></div>
+        </div>
+        {renderPaymentTransactions()}
+      </section>
+      <section className="session-overview-quick-actions">
+        <div className="session-section-heading"><h3>Quick Actions</h3></div>
+        <div className="session-overview-action-grid">
+          <button type="button" disabled={!newOrderCount || busy} onClick={acceptPendingOrders}>Accept Pending Orders ({newOrderCount})</button>
+          <button type="button" onClick={() => setPanelView('orders')}>Manage Orders</button>
+          <button type="button" disabled={busy} onClick={focusOverviewPayments}>Verify Pending Payments</button>
+          <button type="button" onClick={() => setPanelView('bill')}>View Complete Bill</button>
+          <button type="button" disabled={busy} onClick={printBill}>Print Bill</button>
+          <button type="button" disabled={busy} onClick={printBill}>Download Bill PDF</button>
+          <button type="button" disabled={!selectedTable || busy} onClick={() => selectedTable && showQr(selectedTable)}>Generate QR Poster</button>
+          {canRequestBill && <button type="button" disabled={busy} onClick={requestFinalBill}>Request Final Bill</button>}
+        </div>
+        {session.closure_readiness?.reasons?.length > 0 && (
+          <div className="session-closure-reasons"><b>Session closure requirements</b><ul>{session.closure_readiness.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>
+        )}
+        {role === 'ADMIN' && <button type="button" className="session-close-button session-overview-close-button" disabled={!canClose || busy} onClick={closeSession}>
+          {busy ? 'Please wait…' : 'Close Session'}
+        </button>}
+        {role !== 'ADMIN' && <p className="session-payment-note">Session closing and payment verification require an administrator.</p>}
+      </section>
     </>;
   };
 
@@ -784,12 +891,14 @@ function TablesManagement({api, role}) {
           {selectedTable ? <>
             <div className="active-session-heading">
               <b>{selectedTable.table_name}</b>
-              <span className={`session-status-chip ${tableStatus(selectedTable).toLowerCase()}`}>{session ? 'Session Active' : tableStatus(selectedTable)}</span>
+              <span className={`session-status-chip ${tableStatus(selectedTable).toLowerCase()}`}>{session
+                ? session.session_status === 'PAYMENT_REQUESTED' || session.final_bill_requested_at ? 'Billing' : formatStatus(session.session_status)
+                : tableStatus(selectedTable)}</span>
             </div>
             {session ? <>
               <div className="session-header-details">
-                <span>Session #{session.session_id}</span>
-                <small>Started {formatDateTime(session.started_at)}</small>
+                <span>Session #{session.session_id} · {formatDuration(session.session_duration_minutes)}</span>
+                <small>Started {formatDateTime(session.started_at)} · {sessionOrders.length} orders · {money(session.grand_total)}</small>
               </div>
               <nav className="session-panel-tabs" aria-label="Session management sections">
                 {[

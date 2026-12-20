@@ -25,7 +25,7 @@ const ingredients = [
   {
     id: 1,
     name: "Tomato",
-    image: "/images/pizza/tomato.png",
+    image: "/images/pizza/tomato.webp",
     angle: 0,
     size: 19,
     rotation: 120,
@@ -34,7 +34,7 @@ const ingredients = [
   {
     id: 2,
     name: "Capsicum",
-    image: "/images/pizza/capsicum.png",
+    image: "/images/pizza/capsicum.webp",
     angle: 45,
     size: 18,
     rotation: -160,
@@ -43,7 +43,7 @@ const ingredients = [
   {
     id: 3,
     name: "Olive",
-    image: "/images/pizza/olive.png",
+    image: "/images/pizza/olive.webp",
     angle: 90,
     size: 10,
     rotation: 220,
@@ -52,7 +52,7 @@ const ingredients = [
   {
     id: 4,
     name: "Basil",
-    image: "/images/pizza/basil.png",
+    image: "/images/pizza/basil.webp",
     angle: 135,
     size: 19,
     rotation: -120,
@@ -61,7 +61,7 @@ const ingredients = [
   {
     id: 5,
     name: "Sweet Corn",
-    image: "/images/pizza/corn.png",
+    image: "/images/pizza/corn.webp",
     angle: 180,
     size: 9,
     rotation: 180,
@@ -70,7 +70,7 @@ const ingredients = [
   {
     id: 6,
     name: "Tomato",
-    image: "/images/pizza/tomato.png",
+    image: "/images/pizza/tomato.webp",
     angle: 225,
     size: 16,
     rotation: -200,
@@ -79,7 +79,7 @@ const ingredients = [
   {
     id: 7,
     name: "Basil",
-    image: "/images/pizza/basil.png",
+    image: "/images/pizza/basil.webp",
     angle: 270,
     size: 20,
     rotation: 150,
@@ -88,7 +88,7 @@ const ingredients = [
   {
     id: 8,
     name: "Olive",
-    image: "/images/pizza/olive.png",
+    image: "/images/pizza/olive.webp",
     angle: 315,
     size: 11,
     rotation: -180,
@@ -483,7 +483,6 @@ function PizzaSection() {
 
     <section
       className="pizza-section"
-      id="pizza"
       ref={sectionRef}
     >
 
@@ -570,7 +569,7 @@ function PizzaSection() {
           >
 
             <img
-              src="/images/pizza/pizza.png"
+              src="/images/pizza/pizza.webp"
               alt="The Eleven 11 Cafe Special Veg Pizza"
               className="pizza-image"
               draggable="false"

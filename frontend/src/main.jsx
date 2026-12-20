@@ -1,28 +1,22 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{Suspense,lazy,useEffect,useMemo,useRef,useState} from 'react';
 import{createRoot}from'react-dom/client';
 import{BrowserRouter,Routes,Route,Navigate,Link,NavLink,useLocation,useNavigate,useParams}from'react-router-dom';
-import{io}from'socket.io-client';
 import './brand-tokens.css';
 import'./style.css';
-import'./tables.css';
-import'./tables-location.css';
-import'./tables-theme.css';
 import'./menu.css';
 import'./cart.css';
 import'./customer.css';
-import './qr-poster.css';
-import {createTableQrImage,generateTablePoster} from './qrPoster';
 import'./admin-pages.css';
-import Security from './Security.jsx';
-import PaymentSettings from './PaymentSettings.jsx';
-import BillingSessions from './BillingSessions.jsx';
-import TablesManagement from './TablesManagement.jsx';
-import OrderAnalytics from './OrderAnalytics.jsx';
-import CustomerManagement from './CustomerManagement.jsx';
-import NotificationCenter from './NotificationCenter.jsx';
-import TablesAnalytics from './TablesAnalytics.jsx';
 import {getCategoryFallbackImage} from '../homepage-source/src/data/menuCatalog.js';
 const MenuImporter=React.lazy(()=>import('./MenuImporter.jsx'));
+const Security=lazy(()=>import('./Security.jsx'));
+const PaymentSettings=lazy(()=>import('./PaymentSettings.jsx'));
+const BillingSessions=lazy(()=>import('./BillingSessions.jsx'));
+const TablesManagement=lazy(()=>import('./TablesManagement.jsx'));
+const OrderAnalytics=lazy(()=>import('./OrderAnalytics.jsx'));
+const CustomerManagement=lazy(()=>import('./CustomerManagement.jsx'));
+const NotificationCenter=lazy(()=>import('./NotificationCenter.jsx'));
+const loadSocketClient=()=>import('socket.io-client').then(module=>module.io);
 const apiBaseUrl=(import.meta.env.VITE_API_URL||'/api').replace(/\/+$/,'');
 const apiOrigin=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:'';
 const socketUrl=apiBaseUrl.startsWith('http')?new URL(apiBaseUrl).origin:window.location.origin;
@@ -90,10 +84,10 @@ function Shell({auth,children}){
  }
  const isTablesPage=location.pathname==='/tables';
  return <div className={`shell${isTablesPage?' tables-shell':''}`}><aside><div className="brand"><img src="/logo.png"/><b>The Elevene 11 Cafe</b></div><nav className="sidebar-nav">
-  <NavLink to="/dashboard">▦ <span>Dashboard</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Live Orders</span></NavLink><NavLink to="/order-history">▣ <span>Order History</span></NavLink><NavLink to="/daily-reports">▤ <span>Daily Reports</span></NavLink><NavLink to="/analytics">◫ <span>Analytics</span></NavLink><NavLink to="/billing">₹ <span>Live Billing</span></NavLink><NavLink to="/session-history">◷ <span>Session History</span></NavLink><NavLink to="/customers">♙ <span>Customer Khata</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink><NavLink to="/security">⌑ <span>Security</span></NavLink>{auth.user?.role==='ADMIN'&&<><NavLink to="/settings">₹ <span>Payment Settings</span></NavLink><NavLink to="/users">♙ <span>User Accounts</span></NavLink></>}
- </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}{children}{isTablesPage&&<TablesAnalytics api={api}/>}</section><NotificationCenter api={api} userId={auth.user?.id} role={auth.user?.role}/></div>
+  <NavLink to="/dashboard">▦ <span>Dashboard</span></NavLink><NavLink to="/tables">▤ <span>Tables & QR</span></NavLink><NavLink to="/menu">☷ <span>Menu</span></NavLink><NavLink to="/orders">◷ <span>Live Orders</span></NavLink><NavLink to="/analytics">◫ <span>Analytics</span></NavLink><NavLink to="/billing">₹ <span>Live Billing</span></NavLink><NavLink to="/session-history">◷ <span>Session History</span></NavLink><NavLink to="/customers">♙ <span>Customer Khata</span></NavLink><NavLink to="/history">▣ <span>Daily History</span></NavLink><NavLink to="/security">⌑ <span>Security</span></NavLink>{auth.user?.role==='ADMIN'&&<><NavLink to="/settings">₹ <span>Payment Settings</span></NavLink><NavLink to="/users">♙ <span>User Accounts</span></NavLink></>}
+ </nav><div className="who"><b>{auth.user?.name}</b><small>{auth.user?.role}</small><button className="ghost" onClick={logout}>Logout</button></div></aside><section className="content">{showGenericHeader&&<header><div><small>THE ELEVEN 11 CAFE</small><h2>Cafe Management</h2></div><span className="pill">{auth.user?.role}</span></header>}<Suspense fallback={<div className="route-loading" role="status">Loading page...</div>}>{children}</Suspense></section><Suspense fallback={null}><NotificationCenter api={api} userId={auth.user?.id} role={auth.user?.role}/></Suspense></div>
 }
-function Dashboard({auth}){const[d,S]=useState(null),[tables,T]=useState([]),[error,E]=useState('');useEffect(()=>{Promise.all([api('/reports/summary'),api('/tables'),api('/orders')]).then(([summary,rows,orders])=>{if(summary.total_tables==null)summary.total_tables=rows.length;if(summary.pending_orders==null)summary.pending_orders=new Set(orders.orders.filter(x=>['NEW','ACCEPTED','PREPARING'].includes(x.status)).map(x=>x.id)).size;S(summary);T(rows)}).catch(e=>E(e.message))},[]);const money=n=>'₹'+Number(n||0).toLocaleString('en-IN');const hour=new Date().getHours();const greeting=hour<12?'Morning':hour<17?'Afternoon':'Evening';const firstName=auth.user?.name?.replace(/^Cafe\s+/i,'')||'Admin';const now=new Date();const dateKey=date=>{const y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${y}-${m}-${day}`};const salesByDate=new Map((d?.weekly_sales||[]).map(x=>[typeof x.day==='string'?x.day.slice(0,10):new Date(x.day).toISOString().slice(0,10),Number(x.revenue)]));const sales=Array.from({length:7},(_,i)=>{const day=new Date(now);day.setHours(0,0,0,0);day.setDate(day.getDate()-6+i);return{label:day.toLocaleDateString('en-IN',{weekday:'short'}),value:salesByDate.get(dateKey(day))||0}});const maxSales=Math.max(1000,...sales.map(x=>x.value));const axisMax=Math.ceil(maxSales/1000)*1000;const points=sales.map((x,i)=>({x:44+i*84,y:175-(x.value/axisMax)*145}));const line=points.map((p,i)=>`${i?'L':'M'}${p.x},${p.y}`).join(' ');const area=`${line} L${points[points.length-1].x},180 L${points[0].x},180 Z`;const methods=['UPI','CARD','CASH','OTHER'];const colors={UPI:'#079669',CARD:'#2589e8',CASH:'#ffb500',OTHER:'#ad38dc'};const amounts=Object.fromEntries((d?.payments||[]).map(x=>[x.method,Number(x.amount)]));const totalPayments=methods.reduce((sum,key)=>sum+(amounts[key]||0),0);let stop=0;const gradient=methods.map(key=>{const start=stop;stop+=totalPayments?(amounts[key]||0)/totalPayments*100:0;return `${colors[key]} ${start}% ${stop}%`}).join(', ');return <><div className="overview-heading"><div><h1>Good {greeting}, {firstName} <span>👋</span></h1><p>Here's what's happening in your cafe today.</p></div><div className="overview-date"><span>▣</span>{now.toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}<span>⌄</span></div></div>{error&&<div className="error overview-error">Dashboard data could not be loaded: {error}</div>}<div className="overview-stats"><article className="overview-stat"><span className="stat-icon mint">▣</span><div><small>Today's Revenue</small><strong>{d?money(d.revenue):'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon yellow">▱</span><div><small>Today's Orders</small><strong>{d?.total_orders??'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon blue">▰</span><div><small>Active Tables</small><strong>{d?`${String(d.active_tables).padStart(2,'0')} / ${String(d.total_tables).padStart(2,'0')}`:'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon coral">♨</span><div><small>Pending Orders</small><strong>{d?.pending_orders??'—'}</strong></div></article></div><div className="overview-middle"><section className="overview-panel sales-panel"><div className="section-heading"><h3>Sales Overview</h3><span className="period-label">Last 7 Days</span></div><div className="sales-chart"><svg viewBox="0 0 580 220" role="img" aria-label="Sales over the last seven days"><defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0d9c68" stopOpacity=".25"/><stop offset="100%" stopColor="#0d9c68" stopOpacity=".02"/></linearGradient></defs>{[0,1,2,3,4].map(i=>{const y=25+i*37.5;return <g key={i}><line x1="42" x2="566" y1={y} y2={y} className="chart-grid"/><text x="34" y={y+4} textAnchor="end" className="chart-label">{money(axisMax*(4-i)/4)}</text></g>})}<path d={area} fill="url(#salesFill)"/><path d={line} className="sales-line"/>{points.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="5" className="sales-point"/>)}{sales.map((item,i)=><text key={item.label} x={points[i].x} y="207" textAnchor="middle" className="chart-day">{item.label}</text>)}</svg></div></section><div className="overview-side"><section className="overview-panel quick-panel"><h3>Quick Actions</h3><div className="quick-actions"><Link to="/tables"><b>⊕</b><span>Add Table</span></Link><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><Link to="/tables"><b>▦</b><span>Generate QR</span></Link></div></section><section className="overview-panel live-panel"><div className="section-heading"><h3>Live Table Status</h3><Link to="/tables">View all ›</Link></div>{tables.length?<div className="live-tables">{tables.slice(0,6).map(t=>{const status=t.session_status==='PAYMENT_REQUESTED'?'Billing':t.session_id?'Occupied':'Available';return <div className={`live-table ${status.toLowerCase()}`} key={t.id}><b>{t.table_name}</b><span>{status}</span><i/></div>})}</div>:<p className="empty-overview">No tables to show yet.</p>}</section></div></div><div className="overview-bottom"><section className="overview-panel items-panel"><div className="section-heading"><h3>Most Ordered Items</h3><Link to="/menu">View menu ›</Link></div>{d?.top_items?.length?<div className="popular-items">{d.top_items.map(item=>{const max=d.top_items[0].quantity||1;return <div className="popular-item" key={item.name}><span className="item-mark">☕</span><b>{item.name}</b><span className="item-bar"><i style={{width:`${Math.max(4,Number(item.quantity)/max*100)}%`}}/></span><strong>{item.quantity}</strong></div>})}</div>:<p className="empty-overview">Orders will appear here as items are sold.</p>}</section><section className="overview-panel payments-panel"><div className="section-heading"><h3>Payment Overview</h3><span className="period-label">Today</span></div><div className="payment-content"><div className="payment-donut" style={{background:totalPayments?`conic-gradient(${gradient})`:undefined}}><div><small>Total</small><b>{money(totalPayments)}</b></div></div><div className="payment-legend">{methods.map(key=>{const amount=amounts[key]||0;const percent=totalPayments?Math.round(amount/totalPayments*100):0;return <div key={key}><i style={{background:colors[key]}}/><b>{key==='UPI'?'UPI':key[0]+key.slice(1).toLowerCase()}</b><span>{percent}%</span><strong>{money(amount)}</strong></div>})}</div></div></section></div></>}
+function Dashboard({auth}){const[d,S]=useState(null),[tables,T]=useState([]),[error,E]=useState(''),[tableError,setTableError]=useState('');useEffect(()=>{let active=true;api('/reports/summary').then(summary=>{if(active)S(summary)}).catch(e=>{if(active)E(e.message)});api('/tables').then(rows=>{if(active)T(rows)}).catch(e=>{if(active)setTableError(e.message)});return()=>{active=false}},[]);const money=n=>'₹'+Number(n||0).toLocaleString('en-IN');const hour=new Date().getHours();const greeting=hour<12?'Morning':hour<17?'Afternoon':'Evening';const firstName=auth.user?.name?.replace(/^Cafe\s+/i,'')||'Admin';const now=new Date();const dateKey=date=>{const y=date.getFullYear(),m=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${y}-${m}-${day}`};const salesByDate=new Map((d?.weekly_sales||[]).map(x=>[typeof x.day==='string'?x.day.slice(0,10):new Date(x.day).toISOString().slice(0,10),Number(x.revenue)]));const sales=Array.from({length:7},(_,i)=>{const day=new Date(now);day.setHours(0,0,0,0);day.setDate(day.getDate()-6+i);return{label:day.toLocaleDateString('en-IN',{weekday:'short'}),value:salesByDate.get(dateKey(day))||0}});const maxSales=Math.max(1000,...sales.map(x=>x.value));const axisMax=Math.ceil(maxSales/1000)*1000;const points=sales.map((x,i)=>({x:44+i*84,y:175-(x.value/axisMax)*145}));const line=points.map((p,i)=>`${i?'L':'M'}${p.x},${p.y}`).join(' ');const area=`${line} L${points[points.length-1].x},180 L${points[0].x},180 Z`;const methods=['UPI','CARD','CASH','OTHER'];const colors={UPI:'#079669',CARD:'#2589e8',CASH:'#ffb500',OTHER:'#ad38dc'};const amounts=Object.fromEntries((d?.payments||[]).map(x=>[x.method,Number(x.amount)]));const totalPayments=methods.reduce((sum,key)=>sum+(amounts[key]||0),0);let stop=0;const gradient=methods.map(key=>{const start=stop;stop+=totalPayments?(amounts[key]||0)/totalPayments*100:0;return `${colors[key]} ${start}% ${stop}%`}).join(', ');return <><div className="overview-heading"><div><h1>Good {greeting}, {firstName} <span>👋</span></h1><p>Here's what's happening in your cafe today.</p></div><div className="overview-date"><span>▣</span>{now.toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}<span>⌄</span></div></div>{error&&<div className="error overview-error">Dashboard summary could not be loaded: {error}</div>}<div className="overview-stats"><article className="overview-stat"><span className="stat-icon mint">▣</span><div><small>Today's Revenue</small><strong>{d?money(d.revenue):'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon yellow">▱</span><div><small>Today's Orders</small><strong>{d?.total_orders??'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon blue">▰</span><div><small>Active Tables</small><strong>{d?`${String(d.active_tables).padStart(2,'0')} / ${String(d.total_tables).padStart(2,'0')}`:'—'}</strong></div></article><article className="overview-stat"><span className="stat-icon coral">♨</span><div><small>Pending Orders</small><strong>{d?.pending_orders??'—'}</strong></div></article></div><div className="overview-middle"><section className="overview-panel sales-panel"><div className="section-heading"><h3>Sales Overview</h3><span className="period-label">Last 7 Days</span></div><div className="sales-chart"><svg viewBox="0 0 580 220" role="img" aria-label="Sales over the last seven days"><defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#0d9c68" stopOpacity=".25"/><stop offset="100%" stopColor="#0d9c68" stopOpacity=".02"/></linearGradient></defs>{[0,1,2,3,4].map(i=>{const y=25+i*37.5;return <g key={i}><line x1="42" x2="566" y1={y} y2={y} className="chart-grid"/><text x="34" y={y+4} textAnchor="end" className="chart-label">{money(axisMax*(4-i)/4)}</text></g>})}<path d={area} fill="url(#salesFill)"/><path d={line} className="sales-line"/>{points.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="5" className="sales-point"/>)}{sales.map((item,i)=><text key={item.label} x={points[i].x} y="207" textAnchor="middle" className="chart-day">{item.label}</text>)}</svg></div></section><div className="overview-side"><section className="overview-panel quick-panel"><h3>Quick Actions</h3><div className="quick-actions"><Link to="/tables"><b>⊕</b><span>Add Table</span></Link><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><Link to="/tables"><b>▦</b><span>Generate QR</span></Link></div></section><section className="overview-panel live-panel"><div className="section-heading"><h3>Live Table Status</h3><Link to="/tables">View all ›</Link></div>{tables.length?<div className="live-tables">{tables.slice(0,6).map(t=>{const status=t.session_status==='PAYMENT_REQUESTED'?'Billing':t.session_id?'Occupied':'Available';return <div className={`live-table ${status.toLowerCase()}`} key={t.id}><b>{t.table_name}</b><span>{status}</span><i/></div>})}</div>:<p className="empty-overview">{tableError||'No tables to show yet.'}</p>}</section></div></div><div className="overview-bottom"><section className="overview-panel items-panel"><div className="section-heading"><h3>Most Ordered Items</h3><Link to="/menu">View menu ›</Link></div>{d?.top_items?.length?<div className="popular-items">{d.top_items.map(item=>{const max=d.top_items[0].quantity||1;return <div className="popular-item" key={item.name}><span className="item-mark">☕</span><b>{item.name}</b><span className="item-bar"><i style={{width:`${Math.max(4,Number(item.quantity)/max*100)}%`}}/></span><strong>{item.quantity}</strong></div>})}</div>:<p className="empty-overview">Orders will appear here as items are sold.</p>}</section><section className="overview-panel payments-panel"><div className="section-heading"><h3>Payment Overview</h3><span className="period-label">Today</span></div><div className="payment-content"><div className="payment-donut" style={{background:totalPayments?`conic-gradient(${gradient})`:undefined}}><div><small>Total</small><b>{money(totalPayments)}</b></div></div><div className="payment-legend">{methods.map(key=>{const amount=amounts[key]||0;const percent=totalPayments?Math.round(amount/totalPayments*100):0;return <div key={key}><i style={{background:colors[key]}}/><b>{key==='UPI'?'UPI':key[0]+key.slice(1).toLowerCase()}</b><span>{percent}%</span><strong>{money(amount)}</strong></div>})}</div></div></section></div></>}
 function Tables(){const[rows,setRows]=useState([]),[name,setName]=useState(''),[area,setArea]=useState('INDOOR'),[floorArea,setFloorArea]=useState('INDOOR'),[qr,setQr]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[view,setView]=useState('floor'),[selectedId,setSelectedId]=useState(null),[showAdd,setShowAdd]=useState(false),[loading,setLoading]=useState(true);async function load(){try{const data=await api('/tables');setRows(data);setSelectedId(current=>data.some(table=>table.id===current)?current:data[0]?.id??null);setError('')}catch(e){setError(e.message)}finally{setLoading(false)}}useEffect(()=>{load();const timer=setInterval(load,10000);return()=>clearInterval(timer)},[]);const selected=rows.find(table=>table.id===selectedId)||null;const statusOf=table=>table.session_status==='PAYMENT_REQUESTED'?'Billing':table.session_id?'Occupied':'Available';const statusClass=table=>statusOf(table).toLowerCase();const filtered=rows.filter(table=>table.table_name.toLowerCase().includes(search.trim().toLowerCase()));const counts={total:rows.length,occupied:rows.filter(table=>statusOf(table)==='Occupied').length,available:rows.filter(table=>statusOf(table)==='Available').length,billing:rows.filter(table=>statusOf(table)==='Billing').length};const money=value=>'₹'+Number(value||0).toLocaleString('en-IN');async function add(event){event.preventDefault();setError('');setMessage('');try{await api('/tables',{method:'POST',body:JSON.stringify({table_name:name.trim(),area})});setFloorArea(area);setArea('INDOOR');setName('');setShowAdd(false);setMessage('Table added.');await load()}catch(e){setError(e.message)}}async function showQr(id){setError('');setMessage('');try{const table=rows.find(item=>item.id===id);if(!table)throw Error('Table not found.');const code=await api(`/tables/${id}/qr`);const image=await createTableQrImage(code.url);setSelectedId(id);setQr({...code,id,image});await generateTablePoster(table,image);setMessage(`${table.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadPoster(){if(!selected||!qr?.image||qr.id!==selected.id)return setError('Generate this table QR first.');setError('');try{await generateTablePoster(selected,qr.image);setMessage(`${selected.table_name} poster downloaded.`)}catch(e){setError(e.message)}}async function downloadQr(){if(!selected)return setError('Select a table first.');setError('');try{const image=qr?.id===selected.id?qr.image:createTableQrImage((await api(`/tables/${selected.id}/qr`)).url);const qrImage=await image;const link=document.createElement('a');link.href=qrImage;link.download=`${selected.table_name.replace(/\s+/g,'-').toLowerCase()}-qr.png`;link.click()}catch(e){setError(e.message)}}async function printQr(){if(!selected)return setError('Select a table first.');setError('');try{const code=await api(`/tables/${selected.id}/qr`);const image=qr?.id===selected.id?qr.image:await createTableQrImage(code.url);setQr({...code,id:selected.id,image});window.setTimeout(()=>window.print(),250)}catch(e){setError(e.message)}}async function checkout(table){if(Number(table.grand_total)===0){setError('');try{await api(`/admin/sessions/${table.session_id}/close`,{method:'POST'});setMessage(`Zero-balance session for ${table.table_name} ended.`);await load()}catch(e){setError(e.message)}return}const method=prompt('Payment method: CASH, UPI, CARD or OTHER','CASH');if(!method)return;const amount=prompt('Amount received (₹)',String(table.grand_total||0));if(amount===null)return;setError('');try{await api(`/sessions/${table.session_id}/pay-and-close`,{method:'POST',body:JSON.stringify({payment_method:method.toUpperCase(),paid_amount:Number(amount)})});setMessage(`Payment recorded and ${table.table_name} session ended.`);await load()}catch(e){setError(e.message)}}const elapsed=selected?.session_started_at?`${Math.max(1,Math.floor((Date.now()-new Date(selected.session_started_at).getTime())/60000))} min`:'—';return <div className="tables-page"><div className="tables-page-heading"><div><h1>Tables & QR Management</h1><p>Manage tables, sessions and QR codes efficiently.</p></div><div className="tables-date"><span>▣</span>{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short',year:'numeric'})}</div></div><div className="table-summary"><article className="table-stat total"><span>▤</span><div><strong>{counts.total}</strong><small>Total Tables</small></div></article><article className="table-stat occupied"><span>▤</span><div><strong>{counts.occupied}</strong><small>Occupied</small></div></article><article className="table-stat available"><span>▤</span><div><strong>{counts.available}</strong><small>Available</small></div></article><article className="table-stat billing"><span>▣</span><div><strong>{counts.billing}</strong><small>Billing</small></div></article><div className="tables-brand-banner"><div><b>The Elevene 11 Cafe</b><span>Eat Good · Feel Good</span></div><img src="/logo.png" alt="The Elevene 11 Cafe logo"/></div></div><div className="tables-toolbar"><div className="table-view-switch"><button className={view==='floor'?'active':''} onClick={()=>setView('floor')}>▦ Floor Plan View</button><button className={view==='grid'?'active':''} onClick={()=>setView('grid')}>▤ Grid View</button></div><label className="table-search"><span>⌕</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Search table... (e.g. T01)"/></label><button className="primary add-table-button" onClick={()=>setShowAdd(value=>!value)}>＋ Add Table</button><button className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button><button className="toolbar-button" onClick={printQr}>▣ Print QR</button></div>{showAdd&&<form className="table-create-form" onSubmit={add}><label>New table name<input autoFocus maxLength={60} placeholder="e.g. Table 07" value={name} onChange={event=>setName(event.target.value)} required/></label><label>Location<select value={area} onChange={event=>setArea(event.target.value)}><option value="INDOOR">Indoor</option><option value="OUTDOOR">Outdoor</option></select></label><button className="primary">Save Table</button><button type="button" onClick={()=>{setShowAdd(false);setName('');setArea('INDOOR')}}>Cancel</button></form>}{error&&<p className="error tables-message">{error}</p>}{message&&<p className="notice tables-message">{message}</p>}<div className={`tables-layout ${view==='floor'?'floor-layout':'grid-layout'}`}>{view==='floor'&&<section className="floor-plan-panel"><div className="tables-panel-heading"><div><h2>Floor Plan View</h2><small>{floorArea==='INDOOR'?'Indoor':'Outdoor'} Section - {filtered.filter(table=>(table.area||'INDOOR')===floorArea).length} tables</small></div><div className="floor-area-switch"><button type="button" className={floorArea==='INDOOR'?'active':''} onClick={()=>setFloorArea('INDOOR')}>Indoor ({filtered.filter(table=>(table.area||'INDOOR')==='INDOOR').length})</button><button type="button" className={floorArea==='OUTDOOR'?'active':''} onClick={()=>setFloorArea('OUTDOOR')}>Outdoor ({filtered.filter(table=>table.area==='OUTDOOR').length})</button></div></div><div className="floor-map"><div className="floor-counter"><span>THE ELEVEN 11 CAFE</span><i>☕　☕　☕</i></div><div className="floor-tables">{filtered.filter(table=>(table.area||'INDOOR')===floorArea).length?filtered.filter(table=>(table.area||'INDOOR')===floorArea).map(table=><button key={table.id} className={`floor-table ${statusClass(table)} ${selectedId===table.id?'selected':''}`} onClick={()=>setSelectedId(table.id)}><span>▤</span><b>{table.table_name}</b><small>{statusOf(table)}</small></button>):<p className="empty-floor-area">No {floorArea==='INDOOR'?'indoor':'outdoor'} tables yet.</p>}</div><div className="floor-entry">↧　ENTRY</div><div className="floor-legend"><span><i className="available-dot"/>Available</span><span><i className="occupied-dot"/>Occupied</span><span><i className="billing-dot"/>Billing</span></div></div></section>}<section className={`all-tables-panel ${view==='grid'?'expanded':''}`}><div className="tables-panel-heading"><div><h2>All Tables ({filtered.length})</h2><small>{search?`Search results for “${search}”`:'Select a table to view its session and QR.'}</small></div><button className="text-action" onClick={()=>setSearch('')}>View All ›</button></div>{loading?<p className="empty-tables">Loading tables…</p>:filtered.length?<div className="managed-table-grid">{filtered.map(table=>{const status=statusOf(table);return <article className={`managed-table-card ${statusClass(table)} ${selectedId===table.id?'selected':''}`} key={table.id}><div className="managed-table-top"><div className={`table-thumb ${statusClass(table)}`}><span>▤</span><small>TABLE QR</small></div><div className="managed-table-info"><div className="managed-table-name"><b>{table.table_name}</b><span className={`table-status ${statusClass(table)}`}><i/> {status}</span></div><strong>{money(table.grand_total)}</strong><small>{table.area==='OUTDOOR'?'Outdoor':'Indoor'} - {table.session_id?status==='Billing'?'Payment pending':'Session active':'Ready for customers'}</small></div></div><div className="managed-table-actions"><button className="primary" onClick={()=>setSelectedId(table.id)}>◉ View Details</button><button className="qr-action" aria-label={`Generate or view ${table.table_name} QR poster`} onClick={()=>showQr(table.id)}>▦</button></div></article>})}</div>:<p className="empty-tables">{search?'No matching tables.':'No tables created yet. Add a table to generate its QR code.'}</p>}</section><aside className="active-session-panel">{selected?<><div className="active-session-heading"><b>{selected.session_id?'Active Session':'Table Details'}</b><span>⌄</span></div><div className={`session-table-illustration ${statusClass(selected)}`}><span>▤</span></div><h2>{selected.table_name}</h2><span className={`table-status ${statusClass(selected)}`}><i/> {statusOf(selected)}</span>{selected.session_id?<div className="session-details"><div><i>◷</i><span>Started at<small>{selected.session_started_at?new Date(selected.session_started_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}):'—'}</small></span></div><div><i>◷</i><span>Duration<small>{elapsed}</small></span></div><div><i>▤</i><span>Total amount<small>{money(selected.grand_total)}</small></span></div></div>:<p className="session-ready">Ready for customers. Scan this table's QR to start a session.</p>}<button className="primary session-qr-button" onClick={()=>showQr(selected.id)}>▦ Generate / View QR Poster</button>{selected.session_id&&<button className="close-session-button" onClick={()=>checkout(selected)}>✓ Close Session</button>}</>:<div className="empty-session"><span>▤</span><h2>No table selected</h2><p>Add a table or choose one from the floor plan.</p></div>}</aside></div><div className="tables-bottom-row"><section className="table-quick-panel"><h2>⚡ Quick Actions</h2><div className="table-quick-actions"><button onClick={()=>setShowAdd(true)}><b>⊕</b><span>Add Table</span></button><Link to="/menu"><b>⚒</b><span>Manage Menu</span></Link><Link to="/orders"><b>▤</b><span>View Orders</span></Link><button onClick={()=>selected?showQr(selected.id):setError('Create or select a table first.')}><b>▦</b><span>Generate QR</span></button></div></section><section className="table-qr-promo"><div><b>Scan. Order. Enjoy!</b><span>The Elevene 11 Cafe</span><small>Each table has a unique QR code for ordering.</small></div><img src="/logo.png" alt="Cafe logo"/></section></div>{qr&&<div className="modal qr-modal" role="dialog" aria-modal="true" aria-label="Table QR code"><div className="modal-card"><button className="close" onClick={()=>setQr(null)} aria-label="Close QR dialog">✕</button><h3>{selected?.table_name||'Table'} QR Code</h3><p>Scan to open the menu for this table.</p><img className="qr" src={qr.image} alt={`QR code for ${selected?.table_name||'table'}`}/><p className="qr-url">{qr.url}</p><div className="qr-modal-actions"><button className="primary" onClick={downloadPoster}>Download Poster</button><button className="secondary" onClick={downloadQr}>Download QR Code</button></div></div></div>}</div>}
 function MenuAdmin(){
  const[items,setItems]=useState([]),[categories,setCategories]=useState([]),[search,setSearch]=useState(''),[category,setCategory]=useState('ALL'),[selectedId,setSelectedId]=useState(null),[selectedItemIds,setSelectedItemIds]=useState([]),[bulkDeleting,setBulkDeleting]=useState(false),[itemDialog,setItemDialog]=useState(false),[categoryDialog,setCategoryDialog]=useState(false),[editingItemId,setEditingItemId]=useState(null),[editingCategoryId,setEditingCategoryId]=useState(null),[form,setForm]=useState({name:'',price:'',description:'',category_id:''}),[categoryName,setCategoryName]=useState(''),[imageFile,setImageFile]=useState(null),[imagePreview,setImagePreview]=useState(''),[imageQualityWarning,setImageQualityWarning]=useState(''),[removeImage,setRemoveImage]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[categoryWarning,setCategoryWarning]=useState(''),[loading,setLoading]=useState(true);
@@ -201,7 +195,10 @@ function CircularOrderClock({order,remainingSeconds,progressPercent}){
 }
 function Orders(){
  const[rows,setRows]=useState([]),[filter,setFilter]=useState('ALL'),[search,setSearch]=useState(''),[selectedId,setSelectedId]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[loading,setLoading]=useState(true),[etaMinutes,setEtaMinutes]=useState(15),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80});
+ const loadInFlight=useRef(false);
  async function load(){
+  if(loadInFlight.current)return;
+  loadInFlight.current=true;
   try{
    const data=await api('/orders');
    setRows(data.orders);
@@ -210,16 +207,20 @@ function Orders(){
    setSelectedId(current=>ids.includes(current)?current:ids[0]??null);
    setError('');
   }catch(e){setError(e.message)}
-  finally{setLoading(false)}
+  finally{loadInFlight.current=false;setLoading(false)}
  }
  useEffect(()=>{
+  let active=true,socket;
   load();
-  const timer=setInterval(load,5000);
-  const socket=io(socketUrl,{autoConnect:false,auth:{token:localStorage.getItem('token')}});
-  socket.on('connect',()=>socket.emit('staff:subscribe',result=>{if(result?.error)setMessage(result.error)}));
-  ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,load));
-  socket.connect();
-  return()=>{clearInterval(timer);socket.disconnect()};
+  const timer=setInterval(()=>{if(document.visibilityState==='visible')load()},15000);
+  loadSocketClient().then(io=>{
+   if(!active)return;
+   socket=io(socketUrl,{autoConnect:false,auth:{token:localStorage.getItem('token')}});
+   socket.on('connect',()=>socket.emit('staff:subscribe',result=>{if(result?.error)setMessage(result.error)}));
+   ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,load));
+   socket.connect();
+  }).catch(error=>{if(active)setMessage(`Live order updates are unavailable: ${error.message}`)});
+  return()=>{active=false;clearInterval(timer);socket?.disconnect()};
  },[]);
  const grouped=new Map();
  rows.forEach(row=>{
@@ -330,13 +331,13 @@ function CustomerOrderHistory({orders,money,onTrack,trackingOrderId}){
   </article>)}</div>}
  </section>
 }
-function CustomerProductImage({item}){
+function CustomerProductImage({item,priority=false}){
  const fallback=getCategoryFallbackImage(item.category);
  const primary=assetUrl(item.image_url)||fallback;
  const[fallbackUsed,setFallbackUsed]=useState(false),[unavailable,setUnavailable]=useState(false);
  if(!primary||unavailable)return <span aria-hidden="true">🍽️</span>;
  const src=fallbackUsed?fallback:primary;
- return <img src={src} alt={item.name} loading="lazy" decoding="async" onError={()=>{
+ return <img src={src} alt={item.name} width="640" height="480" sizes="(max-width: 650px) 36vw, (max-width: 900px) 14vw, 240px" loading={priority?'eager':'lazy'} fetchPriority={priority?'high':'low'} decoding="async" onError={()=>{
   if(!fallbackUsed&&fallback&&fallback!==primary)setFallbackUsed(true);
   else setUnavailable(true);
  }}/>;
@@ -484,20 +485,35 @@ function CustomerFinalBill({data,orders,money,clientToken,onRefresh}){
  </section>
 }
 
+function readSavedCustomerCart(token){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(`e11_customer_cart_${token}`)||'{}');
+  if(!saved||typeof saved!=='object'||Array.isArray(saved))return{};
+  return Object.fromEntries(Object.entries(saved).filter(([id,quantity])=>
+   /^\d+$/.test(id)&&Number.isSafeInteger(quantity)&&quantity>0&&quantity<=50
+  ));
+ }catch(error){
+  console.error('Could not restore the saved customer cart:',error);
+  return{};
+ }
+}
 function Customer(){
  const{token,orderId}=useParams(),navigate=useNavigate(),location=useLocation();
- const[data,setData]=useState(null),[cart,setCart]=useState({}),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null),[proofPreviewUrl,setProofPreviewUrl]=useState(''),[upiLaunchMessage,setUpiLaunchMessage]=useState(''),[upiCopied,setUpiCopied]=useState(false);
- const orderRequestId=useRef(null),orderInFlight=useRef(false),endedSessionCode=useRef(null),proofInput=useRef(null);
+ const[data,setData]=useState(null),[cart,setCart]=useState(()=>readSavedCustomerCart(token)),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null),[proofPreviewUrl,setProofPreviewUrl]=useState(''),[upiLaunchMessage,setUpiLaunchMessage]=useState(''),[upiCopied,setUpiCopied]=useState(false),[selectedCategory,setSelectedCategory]=useState('All'),[couponOpen,setCouponOpen]=useState(false),[couponCode,setCouponCode]=useState(''),[couponMessage,setCouponMessage]=useState('');
+ const[cartOwnerToken,setCartOwnerToken]=useState(token);
+ const[selectedProduct,setSelectedProduct]=useState(null),[detailQuantity,setDetailQuantity]=useState(1),[cartAddedMessage,setCartAddedMessage]=useState('');
+ const orderRequestId=useRef(null),orderInFlight=useRef(false),sessionRefreshInFlight=useRef(false),endedSessionCode=useRef(null),proofInput=useRef(null),reviewSettingLoaded=useRef(false);
  const servedRedirect=useRef(null);
  const clientToken=useState(()=>{let value=sessionStorage.getItem('e11_customer_device');if(!value){value=crypto.randomUUID();sessionStorage.setItem('e11_customer_device',value)}return value})[0];
  const itemCount=Object.values(cart).reduce((total,quantity)=>total+quantity,0);
- const cartItems=data?.menu.filter(item=>cart[item.id]>0)||[];
- const categoryGroups=Object.entries((data?.menu||[]).reduce((groups,item)=>{const category=item.category||'Other';if(!groups[category])groups[category]=[];groups[category].push(item);return groups},{}));
- const[menuSearch,setMenuSearch]=useState(''),[menuLayout,setMenuLayout]=useState('grid');
- const visibleCategoryGroups=categoryGroups.map(([category,items])=>[
+ const cartItems=useMemo(()=>data?.menu.filter(item=>cart[item.id]>0)||[],[data?.menu,cart]);
+ const categoryGroups=useMemo(()=>Object.entries((data?.menu||[]).reduce((groups,item)=>{const category=item.category||'Other';if(!groups[category])groups[category]=[];groups[category].push(item);return groups},{})),[data?.menu]);
+ const[menuSearch,setMenuSearch]=useState(''),[menuLayout,setMenuLayout]=useState(()=>sessionStorage.getItem('e11_customer_menu_layout')==='list'?'list':'grid');
+ const searchQuery=menuSearch.trim().toLowerCase();
+ const visibleCategoryGroups=useMemo(()=>categoryGroups.map(([category,items])=>[
   category,
-  items.filter(item=>`${item.name} ${item.description||''} ${category}`.toLowerCase().includes(menuSearch.trim().toLowerCase()))
- ]).filter(([,items])=>items.length);
+  items.filter(item=>`${item.name} ${item.description||''} ${category}`.toLowerCase().includes(searchQuery))
+ ]).filter(([category,items])=>items.length&&(selectedCategory==='All'||category===selectedCategory)),[categoryGroups,searchQuery,selectedCategory]);
  const categoryIcon=name=>{
   const category=name.toLowerCase();
   if(category.includes('burger'))return'🍔';
@@ -511,25 +527,30 @@ function Customer(){
   if(category.includes('special'))return'★';
   return'☕';
  };
- const subtotal=cartItems.reduce((total,item)=>total+Number(item.price)*cart[item.id],0);
- const money=value=>'₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:2});
- const historyMap=new Map();
- for(const row of orderHistory){
-  let order=historyMap.get(row.id);
-  if(!order){order={id:row.id,slip_no:row.slip_no,status:row.status,cancel_reason:row.cancel_reason,created_at:row.created_at,estimated_minutes:row.estimated_minutes,accepted_at_ms:row.accepted_at_ms,estimated_ready_at_ms:row.estimated_ready_at_ms,timer_paused_at_ms:row.timer_paused_at_ms,total_paused_seconds:row.total_paused_seconds,server_now_ms:row.server_now_ms,remaining_seconds:row.remaining_seconds,progress_percent:row.progress_percent,progress_stage:row.progress_stage,timer_paused:row.timer_paused,is_overdue:row.is_overdue,items:[],total:0};historyMap.set(row.id,order)}
-  order.items.push(row);order.total+=Number(row.line_total||0);
- }
- const historyOrders=[...historyMap.values()];
- const trackingOrder=historyOrders.find(order=>String(order.id)===String(orderId))||null;
+ const subtotal=useMemo(()=>cartItems.reduce((total,item)=>total+Number(item.price)*cart[item.id],0),[cartItems,cart]);
+ const money=useMemo(()=>value=>'₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:2}),[]);
+ const tableArea=String(data?.table?.area||'INDOOR').toUpperCase()==='OUTDOOR'?'Outdoor':'Indoor';
+ const historyOrders=useMemo(()=>{
+  const historyMap=new Map();
+  for(const row of orderHistory){
+   let order=historyMap.get(row.id);
+   if(!order){order={id:row.id,slip_no:row.slip_no,status:row.status,cancel_reason:row.cancel_reason,created_at:row.created_at,estimated_minutes:row.estimated_minutes,accepted_at_ms:row.accepted_at_ms,estimated_ready_at_ms:row.estimated_ready_at_ms,timer_paused_at_ms:row.timer_paused_at_ms,total_paused_seconds:row.total_paused_seconds,server_now_ms:row.server_now_ms,remaining_seconds:row.remaining_seconds,progress_percent:row.progress_percent,progress_stage:row.progress_stage,timer_paused:row.timer_paused,is_overdue:row.is_overdue,items:[],total:0};historyMap.set(row.id,order)}
+   order.items.push(row);order.total+=Number(row.line_total||0);
+  }
+  return[...historyMap.values()];
+ },[orderHistory]);
+ const trackingOrder=useMemo(()=>historyOrders.find(order=>String(order.id)===String(orderId))||null,[historyOrders,orderId]);
  const trackingRemaining=useOrderCountdown(trackingOrder);
  const trackingPercent=trackingOrder?.estimated_minutes&&trackingRemaining!==null?Math.min(100,Math.max(0,(Number(trackingOrder.estimated_minutes)*60-trackingRemaining)/(Number(trackingOrder.estimated_minutes)*60)*100)):Number(trackingOrder?.progress_percent||0);
- async function load(){
+ async function load(isActive=()=>true){
   const sessionKey=`e11_customer_session_${token}`;
   const storedSessionCode=sessionStorage.getItem(sessionKey);
   if(storedSessionCode){
    try{
     await api(`/customer/session/${storedSessionCode}?client_token=${encodeURIComponent(clientToken)}`);
+    if(!isActive())return null;
    }catch(error){
+    if(!isActive())return null;
     if(error.message==='This customer session is closed'){
      setData(null);setClosed(true);return null;
     }
@@ -538,13 +559,56 @@ function Customer(){
   }
   try{
    const next=await api(`/customer/${token}`);
+   if(!isActive())return null;
    sessionStorage.setItem(sessionKey,next.session.code);
    setClosed(false);setData(next);return next;
-  }catch(error){setMessage(error.message);return null}
+  }catch(error){if(isActive())setMessage(error.message);return null}
  }
- useEffect(()=>{load();api('/settings/google-review').then(value=>setReview(value.url||''));},[token]);
+ useEffect(()=>{
+  let active=true;
+  load(()=>active);
+  if(!reviewSettingLoaded.current){
+   reviewSettingLoaded.current=true;
+   api('/settings/google-review').then(value=>{if(active)setReview(value.url||'')}).catch(error=>{
+    reviewSettingLoaded.current=false;
+    if(active)setMessage(`Cafe review link could not be loaded: ${error.message}`);
+   });
+  }
+  return()=>{active=false};
+ },[token]);
+ useEffect(()=>{
+  if(cartOwnerToken===token)return;
+  setCart(readSavedCustomerCart(token));
+  setCartOwnerToken(token);
+ },[cartOwnerToken,token]);
+ useEffect(()=>{
+  if(cartOwnerToken!==token)return;
+  try{
+   const key=`e11_customer_cart_${token}`;
+   if(Object.keys(cart).length)sessionStorage.setItem(key,JSON.stringify(cart));
+   else sessionStorage.removeItem(key);
+  }catch(error){console.error('Could not save the customer cart:',error)}
+ },[cart,cartOwnerToken,token]);
+ useEffect(()=>{
+  if(!data?.menu)return;
+  const availableIds=new Set(data.menu.map(item=>String(item.id)));
+  setCart(current=>{
+   const next=Object.fromEntries(Object.entries(current).filter(([id])=>availableIds.has(id)));
+   return Object.keys(next).length===Object.keys(current).length?current:next;
+  });
+ },[data?.menu]);
+ useEffect(()=>{
+  try{sessionStorage.setItem('e11_customer_menu_layout',menuLayout)}
+  catch(error){console.error('Could not save the selected menu layout:',error)}
+ },[menuLayout]);
+ useEffect(()=>{
+  if(!cartAddedMessage)return undefined;
+  const timer=window.setTimeout(()=>setCartAddedMessage(''),2200);
+  return()=>window.clearTimeout(timer);
+ },[cartAddedMessage]);
  async function refreshSession(){
-  if(!data?.session?.code)return;
+  if(!data?.session?.code||sessionRefreshInFlight.current)return;
+  sessionRefreshInFlight.current=true;
   try{
    const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);
    if(endedSessionCode.current===data.session.code)return;
@@ -565,23 +629,32 @@ function Customer(){
     setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);
     setClosed(true);setOrderHistory([]);
    }else setMessage(error.message);
-  }
+  }finally{sessionRefreshInFlight.current=false}
  }
- useEffect(()=>{if(!data?.session?.code)return;refreshSession();const timer=setInterval(refreshSession,5000);return()=>clearInterval(timer)},[data?.session?.code]);
+ useEffect(()=>{
+  if(!data?.session?.code)return undefined;
+  const refreshWhenVisible=()=>{if(document.visibilityState==='visible')refreshSession()};
+  refreshSession();
+  const timer=setInterval(refreshWhenVisible,15000);
+  document.addEventListener('visibilitychange',refreshWhenVisible);
+  return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refreshWhenVisible)};
+ },[data?.session?.code]);
  useEffect(()=>{
   if(!data?.session?.code)return;
-  const socket=io(socketUrl,{autoConnect:false});
-  socket.on('connect',()=>socket.emit('customer:subscribe',{session_code:data.session.code,client_token:clientToken},result=>{if(result?.error)setMessage(result.error)}));
-  ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,refreshSession));
-  socket.on('session:ended',()=>{endedSessionCode.current=data.session.code;setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);setClosed(true);setOrderHistory([])});
-  socket.connect();
-  return()=>socket.disconnect();
+  let active=true,socket;
+  loadSocketClient().then(io=>{
+   if(!active)return;
+   socket=io(socketUrl,{autoConnect:false});
+   socket.on('connect',()=>socket.emit('customer:subscribe',{session_code:data.session.code,client_token:clientToken},result=>{if(result?.error)setMessage(result.error)}));
+   ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,refreshSession));
+   socket.on('session:ended',()=>{endedSessionCode.current=data.session.code;setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);setClosed(true);setOrderHistory([])});
+   socket.connect();
+  }).catch(error=>{if(active)setMessage(`Live session updates are unavailable: ${error.message}`)});
+  return()=>{active=false;socket?.disconnect()};
  },[data?.session?.code,clientToken]);
  useEffect(()=>{
-  if(new URLSearchParams(location.search).get('cart')!=='1')return;
-  setCartOpen(true);
-  navigate(`/customer/${token}`,{replace:true});
- },[location.search,navigate,token]);
+  setCartOpen(new URLSearchParams(location.search).get('cart')==='1');
+ },[location.search]);
  useEffect(()=>{
   if(!orderId){servedRedirect.current=null;return}
   if(trackingOrder?.status!=='SERVED'||servedRedirect.current===trackingOrder.id)return;
@@ -599,11 +672,19 @@ function Customer(){
  useEffect(()=>{
   if(!cartOpen)return;
   const previousOverflow=document.body.style.overflow;
-  const closeOnEscape=event=>{if(event.key==='Escape'&&!ordering)setCartOpen(false)};
+  const closeOnEscape=event=>{if(event.key==='Escape'&&!ordering)closeCart()};
   document.body.style.overflow='hidden';
   window.addEventListener('keydown',closeOnEscape);
   return()=>{document.body.style.overflow=previousOverflow;window.removeEventListener('keydown',closeOnEscape)};
- },[cartOpen,ordering]);
+ },[cartOpen,ordering,location.search,navigate,token]);
+ useEffect(()=>{
+  if(!selectedProduct)return undefined;
+  const previousOverflow=document.body.style.overflow;
+  const closeOnEscape=event=>{if(event.key==='Escape')setSelectedProduct(null)};
+  document.body.style.overflow='hidden';
+  window.addEventListener('keydown',closeOnEscape);
+  return()=>{document.body.style.overflow=previousOverflow;window.removeEventListener('keydown',closeOnEscape)};
+ },[selectedProduct]);
  useEffect(()=>{
   if(!proofFile){setProofPreviewUrl('');return undefined}
   const preview=URL.createObjectURL(proofFile);
@@ -614,7 +695,42 @@ function Customer(){
  const merchantUpiId=orderPayment?.upi_id||new URLSearchParams(orderPayment?.upi_link?.split('?')[1]||'').get('pa')||'';
  const finalBillRequested=Boolean(data?.session?.final_bill_requested_at||data?.session?.status==='PAYMENT_REQUESTED');
  const canOrder=data?.session?.status==='ACTIVE'&&!finalBillRequested;
- function updateQuantity(id,quantity){if(paymentPending)return;orderRequestId.current=null;setCart(current=>{const next={...current};if(quantity<=0)delete next[id];else next[id]=quantity;return next})}
+ function updateQuantity(id,quantity){
+  if(paymentPending)return;
+  const next={...cart},value=Math.min(50,Math.max(0,Math.trunc(Number(quantity)||0)));
+  orderRequestId.current=null;
+  if(value===0)delete next[id];else next[id]=value;
+  setCart(next);
+ }
+ function openProductDetails(item){
+  setSelectedProduct(item);
+  setDetailQuantity(1);
+ }
+ function addProductFromDetails(){
+  if(!selectedProduct)return;
+  updateQuantity(selectedProduct.id,(cart[selectedProduct.id]||0)+detailQuantity);
+  setCartAddedMessage(`${selectedProduct.name} added to your cart.`);
+  setSelectedProduct(null);
+ }
+ function clearCart(){
+  if(!itemCount||ordering||paymentPending)return;
+  if(!window.confirm('Clear all items from your cart?'))return;
+  setCart({});orderRequestId.current=null;setCartError('');
+ }
+ function closeCart(){
+  setCartOpen(false);
+  const query=new URLSearchParams(location.search);
+  query.delete('cart');
+  navigate(`/customer/${token}${query.toString()?`?${query}`:''}`,{replace:true});
+ }
+ function applyCoupon(event){
+  event.preventDefault();
+  if(!couponCode.trim()){
+   setCouponMessage('Enter a coupon code.');
+   return;
+  }
+  setCouponMessage('Coupon validation is not configured for this cafe. No discount has been applied.');
+ }
  async function startOrderPayment(method){
   if(!cartItems.length||orderInFlight.current||paymentPending)return;
   orderInFlight.current=true;
@@ -683,14 +799,16 @@ function Customer(){
  function openCartCheckout(){
   setCartError('');
   if(orderPayment){
-   setCheckoutStep(orderPayment.status==='PENDING'?'UPI':orderPayment.status==='REJECTED'?'METHOD':'WAITING');
+   setCheckoutStep(orderPayment.status==='PENDING'?'UPI':orderPayment.status==='REJECTED'?'CART':'WAITING');
    if(orderPayment.status==='REJECTED'){
+    setCartError(orderPayment.rejection_reason||'The previous payment was not approved. Review the cart and choose a payment method to try again.');
     setOrderPayment(null);
     orderRequestId.current=null;
     setPaymentMethod('');
    }
   }else setCheckoutStep('CART');
   setCartOpen(true);
+  if(new URLSearchParams(location.search).get('cart')!=='1')navigate(`/customer/${token}?cart=1`);
  }
  async function requestBill(){
   if(itemCount){setMessage('Place or clear your cart before requesting the final bill.');return}
@@ -710,8 +828,9 @@ function Customer(){
  if(!data)return <main className="customer"><img src="/logo.png" className="customer-logo"/><p>{message||'Loading menu…'}</p></main>;
  return <main className="customer customer-ordering">
   <div className="customer-topbar">
-   <div className="customer-brand"><img src="/logo.png" className="customer-logo" alt=""/><div><strong>The Elevene 11 Cafe</strong><span>Eat <i>•</i> Sip <i>•</i> Enjoy</span></div></div>
-   <div className={`customer-session-badge${canOrder?' active':''}`}><span aria-hidden="true"/><div><strong>{data.table.table_name}</strong><small>{finalBillRequested?'Final bill requested':data.session.status==='CLOSED'?'Session closed':'Session active'}</small></div></div>
+   <button type="button" className="customer-menu-back" aria-label="Go back" onClick={()=>window.history.length>1?navigate(-1):navigate('/')}>←</button>
+   <div className="customer-brand"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe logo"/><div><strong>The Elevene 11 Cafe</strong><span>Eat <i>•</i> Sip <i>•</i> Enjoy</span></div></div>
+   <div className={`customer-session-badge${canOrder?' active':''}`}><span aria-hidden="true"/><div><strong>{data.table.table_name}</strong><small>{tableArea} · {finalBillRequested?'Final bill requested':data.session.status==='CLOSED'?'Session closed':'Session active'}</small></div></div>
   </div>
   {finalBillRequested||data.session.status==='CLOSED'?<CustomerFinalBill data={data} orders={historyOrders} money={money} clientToken={clientToken} onRefresh={refreshCheckout}/>:orderId?(
   <>
@@ -739,68 +858,108 @@ function Customer(){
   <>
   <div className="customer-menu-intro"><div><small>FRESHLY PREPARED FOR YOU</small><h1>Our Menu</h1><p>Delicious food, great mood!</p></div><div className="customer-menu-art" aria-hidden="true"><span>🍴</span><b>☕</b><i>✦</i></div></div>
   <div className="customer-menu-toolbar">
-   <label className="customer-menu-search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search menu items" placeholder="Search menu items..." value={menuSearch} onChange={event=>setMenuSearch(event.target.value)}/></label>
-   <div className="customer-menu-view-toggle" role="group" aria-label="Menu layout">
-    <button type="button" className={menuLayout==='grid'?'active':''} aria-pressed={menuLayout==='grid'} onClick={()=>setMenuLayout('grid')}><span aria-hidden="true">▦</span> Grid</button>
-    <button type="button" className={menuLayout==='list'?'active':''} aria-pressed={menuLayout==='list'} onClick={()=>setMenuLayout('list')}><span aria-hidden="true">☷</span> List</button>
-   </div>
+   <label className="customer-menu-search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search menu items" placeholder="Search by item or description..." value={menuSearch} onChange={event=>setMenuSearch(event.target.value)}/>{menuSearch&&<button type="button" className="customer-search-clear" aria-label="Clear search" onClick={()=>setMenuSearch('')}>×</button>}</label>
   </div>
   {message&&<div className="notice customer-message" role="status">{message}</div>}
   {eligible&&<CustomerOrderHistory orders={historyOrders} money={money} onTrack={openTracking}/>}
   <div className="customer-menu-layout">
-   <nav className="customer-category-nav" aria-label="Menu categories"><b>Categories</b>{visibleCategoryGroups.map(([category,items],index)=><a key={category} href={`#customer-category-${index}`}><span aria-hidden="true">{categoryIcon(category)}</span><strong>{category}</strong><small>{items.length}</small></a>)}</nav>
-   <div className="customer-category-sections">{visibleCategoryGroups.length?visibleCategoryGroups.map(([category,items],index)=><section className="customer-menu-category" id={`customer-category-${index}`} key={category}>
-    <div className="customer-category-heading"><div><h2>{category}</h2><span>{items.length} {items.length===1?'item':'items'}</span></div><span aria-hidden="true">›</span></div>
-    <div className={`customer-food-grid${menuLayout==='list'?' list':''}`}>{items.map(item=><article className="customer-food-card" key={item.id}>
-     <div className="customer-food-image"><CustomerProductImage item={item}/></div>
-     <div className="customer-food-details"><h3>{item.name}</h3>{item.description&&<p>{item.description}</p>}<div className="customer-food-actions"><strong>{money(item.price)}</strong>{cart[item.id]?<div className="customer-card-quantity"><button aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button><span>{cart[item.id]}</span><button aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button></div>:<button className="customer-add-button" onClick={()=>updateQuantity(item.id,1)}>＋ Add</button>}</div></div>
-    </article>)}</div>
-   </section>):<p className="customer-menu-empty">{menuSearch?'No menu items match your search.':'No menu items are available right now.'}</p>}</div>
+   <nav className="customer-category-nav" aria-label="Menu categories"><b>Categories</b>
+    <button type="button" className={selectedCategory==='All'?'active':''} aria-pressed={selectedCategory==='All'} onClick={()=>setSelectedCategory('All')}><span aria-hidden="true">☕</span><strong>All</strong><small>{data.menu.length}</small></button>
+    {categoryGroups.map(([category,items])=><button type="button" key={category} className={selectedCategory===category?'active':''} aria-pressed={selectedCategory===category} onClick={()=>setSelectedCategory(category)}><span aria-hidden="true">{categoryIcon(category)}</span><strong>{category}</strong><small>{items.length}</small></button>)}
+   </nav>
+   <div className="customer-menu-content">
+    <div className="customer-menu-view-toggle" role="group" aria-label="Menu layout">
+     <button type="button" className={menuLayout==='grid'?'active':''} aria-pressed={menuLayout==='grid'} onClick={()=>setMenuLayout('grid')}><span aria-hidden="true">▦</span> Grid</button>
+     <button type="button" className={menuLayout==='list'?'active':''} aria-pressed={menuLayout==='list'} onClick={()=>setMenuLayout('list')}><span aria-hidden="true">☷</span> List</button>
+    </div>
+    <div className="customer-category-sections">{visibleCategoryGroups.length?visibleCategoryGroups.map(([category,items],categoryIndex)=><section className="customer-menu-category" key={category}>
+     <div className="customer-category-heading"><div><h2>{category}</h2><span>{items.length} {items.length===1?'item':'items'}</span></div><span aria-hidden="true">›</span></div>
+     <div className={`customer-food-grid${menuLayout==='list'?' list':''}`}>{items.map((item,itemIndex)=><article className="customer-food-card" key={item.id} role="button" tabIndex={0} aria-label={`View details for ${item.name}`} onClick={()=>openProductDetails(item)} onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openProductDetails(item)}}}>
+      <div className="customer-food-image"><CustomerProductImage item={item} priority={categoryIndex===0&&itemIndex===0}/></div>
+      <div className="customer-food-details"><h3>{item.name}</h3>{item.description&&<p>{item.description}</p>}<div className="customer-food-actions"><strong>{money(item.price)}</strong>{cart[item.id]?<div className="customer-card-quantity" onClick={event=>event.stopPropagation()}><button type="button" disabled={paymentPending} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button><span>{cart[item.id]}</span><button type="button" disabled={paymentPending||cart[item.id]>=50} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button></div>:<button type="button" className="customer-add-button" disabled={paymentPending} onClick={event=>{event.stopPropagation();updateQuantity(item.id,1)}}>＋ Add</button>}</div></div>
+     </article>)}</div>
+    </section>):<p className="customer-menu-empty">{menuSearch?'No menu items match your search in this category.':'No menu items are available in this category.'}</p>}</div>
+   </div>
   </div>
+  {cartAddedMessage&&<div className="customer-cart-added" role="status">{cartAddedMessage}</div>}
   <div className="customer-total"><div className="customer-total-inner">
    <div className="customer-total-info"><span>{itemCount} {itemCount===1?'item':'items'} in your cart</span><b>{money(subtotal)}</b></div>
    <div className="customer-total-actions"><button className="secondary request-bill-button" disabled={!eligible||itemCount>0||!canOrder||paymentPending} onClick={requestBill}>Request Final Bill</button><button className="primary review-cart-button" disabled={!itemCount||!canOrder} onClick={openCartCheckout}>{paymentPending?'Continue Payment':'Review Cart'} <span>→</span></button></div>
   </div></div>
-  {cartOpen&&<div className="cart-overlay" onMouseDown={event=>{if(event.target===event.currentTarget&&!ordering)setCartOpen(false)}}>
-   <section className="cart-panel" role="dialog" aria-modal="true" aria-labelledby="cart-title">
-    <header className="cart-header">
-     {checkoutStep!=='CART'&&checkoutStep!=='WAITING'&&<button type="button" className="cart-back" aria-label="Back to cart" onClick={()=>{setCheckoutStep('CART');setCartError('')}}>←</button>}
-     <div className="cart-header-icon" aria-hidden="true">{checkoutStep==='CART'?'🛒':checkoutStep==='METHOD'?'▣':'₹'}<span>{itemCount}</span></div>
+  {cartOpen&&<div className="cart-overlay" onMouseDown={event=>{if(event.target===event.currentTarget&&!ordering)closeCart()}}>
+   <section className={`cart-panel${checkoutStep==='CART'?' redesigned-cart':''}`} role="dialog" aria-modal="true" aria-labelledby="cart-title">
+    {checkoutStep==='CART'?<header className="cart-screen-header">
+     <div className="cart-screen-brand"><img src="/logo.png" alt="The Elevene 11 Cafe logo"/><span><b>The Elevene 11 Cafe</b><small>Eat • Sip • Enjoy</small></span></div>
+     <div className="cart-screen-table"><span aria-hidden="true">▤</span><b>{data.table.table_name}</b><small>{tableArea}</small></div>
+    </header>:<header className="cart-header">
+     {checkoutStep!=='WAITING'&&<button type="button" className="cart-back" aria-label="Back to cart" onClick={()=>{setCheckoutStep('CART');setCartError('')}}>←</button>}
+     <div className="cart-header-icon" aria-hidden="true">{checkoutStep==='METHOD'?'▣':'₹'}<span>{itemCount}</span></div>
      <div className="cart-header-copy">
       <span className="cart-header-brand">THE ELEVEN 11 CAFE · EAT • SIP • ENJOY</span>
-      <h2 id="cart-title">{checkoutStep==='CART'?'Review Your Order':checkoutStep==='METHOD'?'Choose Payment Method':checkoutStep==='UPI'?'Pay with UPI':'Payment Verification'}</h2>
-      <p>{checkoutStep==='CART'?'Check your items before payment':checkoutStep==='METHOD'?'Select how you would like to pay':checkoutStep==='UPI'?'Pay the exact amount, then submit your UTR':'Cafe approval is required to place your order'}</p>
+      <h2 id="cart-title">{checkoutStep==='METHOD'?'Choose Payment Method':checkoutStep==='UPI'?'Pay with UPI':'Payment Verification'}</h2>
+      <p>{checkoutStep==='METHOD'?'Select how you would like to pay':checkoutStep==='UPI'?'Pay the exact amount, then submit your UTR':'Cafe approval is required to place your order'}</p>
      </div>
-     <button type="button" className="cart-close" aria-label="Close checkout" disabled={ordering} onClick={()=>setCartOpen(false)}>×</button>
-    </header>
-    <div className={`cart-body${checkoutStep!=='CART'?' order-payment-body':''}`}>
+     <button type="button" className="cart-close" aria-label="Close checkout" disabled={ordering} onClick={closeCart}>×</button>
+    </header>}
+    {checkoutStep==='CART'&&<button type="button" className="cart-back-to-menu" disabled={ordering} onClick={closeCart}><span aria-hidden="true">←</span> Back to Menu</button>}
+    <div className={`cart-body${checkoutStep!=='CART'?' order-payment-body':''}${checkoutStep==='CART'?' redesigned-cart-body':''}`}>
      {checkoutStep==='CART'?<>
-      <section className="cart-items-section" aria-label="Cart items">
-       <div className="cart-items-heading">
-        <div><h3>Your items</h3><span>{itemCount} {itemCount===1?'item':'items'}</span></div>
-        {itemCount>0&&<button type="button" className="cart-clear-link" disabled={ordering||paymentPending} onClick={()=>{setCart({});orderRequestId.current=null;setCartError('')}}>Clear cart</button>}
-       </div>
-       {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
-        <div className="cart-item-image"><CustomerProductImage item={item}/></div>
-        <div className="cart-item-details"><h4>{item.name}</h4><p>{item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
-        <div className="cart-item-quantity" aria-label={`Quantity of ${item.name}`}>
-         <button type="button" disabled={ordering||paymentPending} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button>
-         <span>{cart[item.id]}</span>
-         <button type="button" disabled={ordering||paymentPending} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button>
+      <div className="cart-left-column">
+       <section className="cart-items-section" aria-label="Cart items">
+        <div className="cart-items-heading">
+         <div><h3 id="cart-title">Your Cart</h3><span>({itemCount} {itemCount===1?'item':'items'})</span></div>
+         {itemCount>0&&<button type="button" className="cart-clear-link" disabled={ordering||paymentPending} onClick={clearCart}>Clear Cart</button>}
         </div>
-        <button type="button" className="cart-item-remove" disabled={ordering||paymentPending} aria-label={`Remove ${item.name} from cart`} onClick={()=>updateQuantity(item.id,0)}>×</button>
-       </article>)}</div>:<div className="cart-empty"><span aria-hidden="true">🛍</span><h3>Your cart is empty</h3><p>Browse the menu and add something delicious.</p></div>}
-      </section>
-      <aside className="cart-summary">
-       <div className="cart-summary-heading"><span aria-hidden="true">▤</span><h3>Order Summary</h3></div>
-       <div className="cart-summary-content">
-        <div className="cart-summary-row"><span>Items</span><b>{itemCount}</b></div>
-        <div className="cart-summary-row"><span>Subtotal</span><b>{money(subtotal)}</b></div>
-        <div className="cart-summary-total"><span>Total payable</span><strong>{money(subtotal)}</strong></div>
-        <p>Applicable taxes or discounts are included only when configured by the cafe.</p>
-        <div className="cart-summary-note"><span aria-hidden="true">✓</span>Freshly prepared, just for you</div>
-       </div>
-      </aside>
+        {cartItems.length?<div className="cart-items-list">{cartItems.map(item=><article className="cart-item" key={item.id}>
+         <div className="cart-item-image"><CustomerProductImage item={item}/></div>
+         <div className="cart-item-details"><h4>{item.name}</h4><p>{item.description||item.category||'Cafe favourite'}</p><strong>{money(item.price)}</strong></div>
+         <div className="cart-item-quantity" aria-label={`Quantity of ${item.name}`}>
+          <button type="button" disabled={ordering||paymentPending} aria-label={`Remove one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]-1)}>−</button>
+          <span>{cart[item.id]}</span>
+          <button type="button" disabled={ordering||paymentPending||cart[item.id]>=50} aria-label={`Add one ${item.name}`} onClick={()=>updateQuantity(item.id,cart[item.id]+1)}>+</button>
+         </div>
+         <button type="button" className="cart-item-remove" disabled={ordering||paymentPending} aria-label={`Remove ${item.name} from cart`} onClick={()=>updateQuantity(item.id,0)}>×</button>
+        </article>)}</div>:<div className="cart-empty"><span aria-hidden="true">🛍</span><h3>Your cart is empty</h3><p>Go back to the menu to add something delicious.</p></div>}
+       </section>
+       <section className={`cart-coupon-card${couponOpen?' expanded':''}`}>
+        <button type="button" className="cart-coupon-trigger" aria-expanded={couponOpen} onClick={()=>setCouponOpen(value=>!value)}>
+         <span className="cart-coupon-icon" aria-hidden="true">%</span><span><b>Apply Coupon Code</b><small>Check for cafe offers</small></span><strong aria-hidden="true">{couponOpen?'−':'›'}</strong>
+        </button>
+        {couponOpen&&<form className="cart-coupon-form" onSubmit={applyCoupon}>
+         <label htmlFor="customer-coupon-code">Coupon code</label>
+         <div><input id="customer-coupon-code" value={couponCode} onChange={event=>{setCouponCode(event.target.value);setCouponMessage('')}} placeholder="Enter code" autoComplete="off"/><button type="submit" disabled={!couponCode.trim()}>Apply</button></div>
+         {couponMessage&&<p role="status">{couponMessage}</p>}
+         <small>Discounts are only applied when a cafe coupon is configured and validated.</small>
+        </form>}
+       </section>
+      </div>
+      <div className="cart-right-column">
+       <aside className="cart-summary">
+        <div className="cart-summary-heading"><span aria-hidden="true">▤</span><h3>Bill Summary</h3></div>
+        <div className="cart-summary-content">
+         <div className="cart-summary-row"><span>Subtotal ({itemCount} items)</span><b>{money(subtotal)}</b></div>
+         <div className="cart-summary-row"><span>GST / taxes</span><b>On final bill</b></div>
+         <div className="cart-summary-row"><span>Other charges</span><b>{money(0)}</b></div>
+         <div className="cart-summary-total"><span>Total payable</span><strong>{money(subtotal)}</strong></div>
+         <p>The existing order flow charges item prices now. Cafe-configured taxes and discounts are calculated in the final session bill.</p>
+        </div>
+       </aside>
+       <section className="order-payment-methods cart-checkout-payment">
+        <h3>Payment Method</h3>
+        <div className="order-payment-options" role="group" aria-label="Payment method">
+         <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||paymentPending||!data.upi_configured} onClick={()=>{if(paymentMethod!=='UPI')orderRequestId.current=null;setPaymentMethod('UPI');setCartError('')}}>
+          <span className="order-payment-option-icon upi" aria-hidden="true">UPI</span>
+          <span className="order-payment-option-copy"><b>UPI</b><small>{data.upi_configured?'Pay via UPI':'UPI is not configured by the cafe.'}</small></span>
+          <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='UPI'?'✓':'›'}</span>
+         </button>
+         <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||paymentPending||!data.cash_enabled} onClick={()=>{if(paymentMethod!=='CASH')orderRequestId.current=null;setPaymentMethod('CASH');setCartError('')}}>
+          <span className="order-payment-option-icon cash" aria-hidden="true">₹</span>
+          <span className="order-payment-option-copy"><b>Cash</b><small>{data.cash_enabled?'Pay with Cash':'Cash payment is disabled.'}</small></span>
+          <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='CASH'?'✓':'›'}</span>
+         </button>
+        </div>
+       </section>
+      </div>
      </>:checkoutStep==='METHOD'?<section className="order-payment-methods">
       <div className="order-payment-amount"><small>Total payable</small><strong>{money(subtotal)}</strong><span>{itemCount} {itemCount===1?'item':'items'} in your order</span></div>
       <div className="order-payment-options" role="group" aria-label="Payment method">
@@ -850,7 +1009,7 @@ function Customer(){
        <span className="order-payment-status rejected">Payment not approved</span>
        <h3>{orderPayment.rejection_reason||'Please check the payment details with the cafe.'}</h3>
        <p>No order was sent to the kitchen. You can retry payment for the items in your cart.</p>
-       <button className="cart-place-button" type="button" onClick={()=>{setOrderPayment(null);orderRequestId.current=null;setPaymentMethod('');setCheckoutStep('METHOD');setCartError('')}}>Retry payment</button>
+       <button className="cart-place-button" type="button" onClick={()=>{setOrderPayment(null);orderRequestId.current=null;setPaymentMethod('');setCheckoutStep('CART');setCartError('')}}>Retry payment</button>
       </>:<>
        <span className="order-payment-status pending"><i aria-hidden="true"/>Awaiting cafe verification</span>
        <h3>{orderPayment?.method==='CASH'?'Cash request submitted – Awaiting Cafe Confirmation':'Payment Submitted – Awaiting Cafe Verification'}</h3>
@@ -863,19 +1022,35 @@ function Customer(){
       </>}
      </section>}
     </div>
-    <footer className="cart-footer">
+    <footer className={`cart-footer${checkoutStep==='CART'?' redesigned-cart-footer':''}`}>
      {checkoutStep==='CART'?<>
-      <button type="button" className="cart-continue-button" disabled={ordering||paymentPending} onClick={()=>setCartOpen(false)}><span aria-hidden="true">←</span> Continue Ordering</button>
-      <button type="button" className="cart-place-button" disabled={!itemCount||ordering} onClick={()=>{if(paymentPending)setCheckoutStep(orderPayment.status==='PENDING'?'UPI':'WAITING');else{setPaymentMethod('');setCheckoutStep('METHOD')}}}>Proceed to Payment <span aria-hidden="true">→</span></button>
+      <div className="cart-security-strip"><span><b aria-hidden="true">✓</b><span><strong>Secure & Safe Payment</strong><small>No extra order charges</small></span></span><i aria-hidden="true"/><span><b aria-hidden="true">◷</b><span><strong>Order updates</strong><small>Kitchen after cafe approval</small></span></span></div>
+      <button type="button" className="cart-place-button redesigned-place-button" disabled={!itemCount||ordering||(!paymentPending&&!paymentMethod)} onClick={()=>{if(paymentPending)setCheckoutStep(orderPayment.status==='PENDING'?'UPI':'WAITING');else startOrderPayment(paymentMethod)}}>{ordering?'Starting…':paymentPending?`Continue Payment • ${money(subtotal)}`:`Place Order • ${money(subtotal)}`}</button>
      </>:checkoutStep==='METHOD'?<>
       <button type="button" className="cart-continue-button" disabled={ordering} onClick={()=>setCheckoutStep('CART')}><span aria-hidden="true">←</span> Back to Cart</button>
       <button type="button" className="cart-place-button" disabled={!paymentMethod||ordering} onClick={()=>startOrderPayment(paymentMethod)}>{ordering?'Starting…':'Continue to Pay'} <span aria-hidden="true">→</span></button>
      </>:checkoutStep==='UPI'&&orderPayment?.status==='PENDING'?<>
-      <button type="button" className="cart-continue-button" disabled={ordering} onClick={()=>setCartOpen(false)}>Close</button>
+      <button type="button" className="cart-continue-button" disabled={ordering} onClick={closeCart}>Close</button>
       <button type="submit" form="order-payment-form" className="cart-place-button" disabled={ordering||!upiReference.trim()}>{ordering?'Submitting…':'Submit Payment for Verification'}</button>
-     </>:<button type="button" className="cart-continue-button cart-footer-close" disabled={ordering} onClick={()=>setCartOpen(false)}>Close</button>}
+     </>:<button type="button" className="cart-continue-button cart-footer-close" disabled={ordering} onClick={closeCart}>Close</button>}
      {cartError&&<p className="cart-error" role="alert">{cartError}</p>}
     </footer>
+   </section>
+  </div>}
+  {selectedProduct&&<div className="customer-product-modal" onMouseDown={event=>{if(event.target===event.currentTarget)setSelectedProduct(null)}}>
+   <section className="customer-product-detail" role="dialog" aria-modal="true" aria-labelledby="customer-product-title">
+    <button type="button" className="customer-product-detail-close" aria-label="Close product details" onClick={()=>setSelectedProduct(null)}>×</button>
+    <div className="customer-product-detail-image"><CustomerProductImage item={selectedProduct} priority/></div>
+    <div className="customer-product-detail-body">
+     <span className="customer-product-detail-category">{selectedProduct.category||'Menu item'} · Available</span>
+     <h2 id="customer-product-title">{selectedProduct.name}</h2>
+     {selectedProduct.description&&<p>{selectedProduct.description}</p>}
+     <strong className="customer-product-detail-price">{money(selectedProduct.price)}</strong>
+     <div className="customer-product-detail-quantity" aria-label={`Quantity of ${selectedProduct.name}`}>
+      <button type="button" aria-label="Decrease quantity" onClick={()=>setDetailQuantity(value=>Math.max(1,value-1))}>−</button><b>{detailQuantity}</b><button type="button" aria-label="Increase quantity" disabled={detailQuantity>=50} onClick={()=>setDetailQuantity(value=>Math.min(50,value+1))}>+</button>
+     </div>
+     <button type="button" className="customer-product-detail-add" onClick={addProductFromDetails}>＋ Add to Cart • {money(Number(selectedProduct.price)*detailQuantity)}</button>
+    </div>
    </section>
   </div>}
   </>)}
@@ -920,5 +1095,5 @@ function DailyHistory(){
 }
 
 function CafeHomepage(){useEffect(()=>{const previousTitle=document.title;document.title='The Eleven 11 Cafe | Sip. Bite. Repeat.';return()=>{document.title=previousTitle}},[]);return <iframe title="The Eleven 11 Cafe homepage" src="/homepage/index.html" allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>}
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<TablesManagement api={api} role={auth.user?.role}/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/order-history" element={<OrderAnalytics api={api} initialView="orders"/>}/><Route path="/daily-reports" element={<OrderAnalytics api={api} initialView="reports"/>}/><Route path="/analytics" element={<OrderAnalytics api={api} initialView="analytics"/>}/><Route path="/billing" element={<BillingSessions api={api} role={auth.user?.role}/>}/><Route path="/session-history" element={<BillingSessions api={api} role={auth.user?.role} initialView="history"/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<TablesManagement api={api} role={auth.user?.role}/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/order-history" element={<Navigate to="/analytics" replace/>}/><Route path="/daily-reports" element={<Navigate to="/analytics" replace/>}/><Route path="/analytics" element={<OrderAnalytics api={api}/>}/><Route path="/billing" element={<BillingSessions api={api} role={auth.user?.role}/>}/><Route path="/session-history" element={<BillingSessions api={api} role={auth.user?.role} initialView="history"/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
 createRoot(document.getElementById('root')).render(<App/>);

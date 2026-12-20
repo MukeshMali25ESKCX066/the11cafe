@@ -112,7 +112,7 @@ function Reviews() {
   }
 
   return (
-    <section className="reviews-section" id="reviews" aria-labelledby="reviews-heading">
+    <section className="reviews-section" aria-labelledby="reviews-heading">
       <div className="reviews-glow reviews-glow-one" aria-hidden="true" />
       <div className="reviews-glow reviews-glow-two" aria-hidden="true" />
 

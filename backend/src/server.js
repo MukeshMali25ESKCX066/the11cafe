@@ -415,6 +415,15 @@ async function closeSessionIfEligible(connection,sessionId,{source='AUTO',closed
   ?state.readiness.autoCloseEligible
   :state.readiness.eligible;
  if(!canClose)return {closed:false,readiness:state.readiness};
+ const zeroAmountEligible=state.readiness.zeroAmountEligible;
+ if(zeroAmountEligible){
+  await connection.query(
+   "UPDATE bills SET payment_status='NOT_REQUIRED',amount_due=0 WHERE id=? AND session_id=?",
+   [state.session.bill_id,sessionId]
+  );
+  state.session.payment_status='NOT_REQUIRED';
+  state.session.amount_due=0;
+ }
  const billSnapshot={
   bill_id:Number(state.session.bill_id),
   subtotal:Number(state.session.subtotal),
@@ -428,8 +437,9 @@ async function closeSessionIfEligible(connection,sessionId,{source='AUTO',closed
   pending_order_payments:state.readiness.pendingOrderPayments,
   pending_payment_requests:state.readiness.pendingPaymentRequests
  };
- const closureReason=String(reason||'').trim().slice(0,255)
-  ||(source==='AUTO'?'All orders and payments are settled.':null);
+ const closureReason=zeroAmountEligible
+  ?'ZERO_AMOUNT_SESSION'
+  :String(reason||'').trim().slice(0,255)||(source==='AUTO'?'All orders and payments are settled.':null);
  const [updated]=await connection.query(
   `UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=?,closure_source=?,
    closure_reason=?,final_bill_snapshot=? WHERE id=? AND status<>'CLOSED'`,
@@ -1447,19 +1457,22 @@ app.get('/api/customer/:token',async(req,res)=>{
  const conn=await pool.getConnection();
  try{
   await conn.beginTransaction();
-  const [t]=await conn.query('SELECT id,table_name,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1 FOR UPDATE',[req.params.token]);
+  const [t]=await conn.query('SELECT id,table_name,area,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1 FOR UPDATE',[req.params.token]);
   if(!t.length){await conn.rollback();return res.status(404).json({error:'Invalid table QR'});}
   let [s]=await conn.query("SELECT * FROM customer_sessions WHERE table_id=? AND status<>'CLOSED' FOR UPDATE",[t[0].id]);
   let session=s[0];
   if(!session){const code=crypto.randomUUID();const [ins]=await conn.query("INSERT INTO customer_sessions(table_id,session_code,status) VALUES(?,?,'ACTIVE')",[t[0].id,code]);session={id:ins.insertId,session_code:code,status:'ACTIVE'};await conn.query('INSERT INTO bills(session_id) VALUES(?)',[session.id]);}
   await conn.commit();
-  const [items]=await pool.query(`SELECT m.id,m.name,m.description,m.price,m.image_url,c.name category
-   FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id WHERE m.available=1 ORDER BY c.name,m.name`);
-  const [bill]=await pool.query('SELECT * FROM bills WHERE session_id=?',[session.id]);
-  const upiConfig=await getCafeUpiConfig(pool,t[0].cafe_id);
+  const [itemResult,billResult,upiConfig,requestResult]=await Promise.all([
+   pool.query(`SELECT m.id,m.name,m.description,m.price,m.image_url,c.name category
+    FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id WHERE m.available=1 ORDER BY c.name,m.name`),
+   pool.query('SELECT * FROM bills WHERE session_id=?',[session.id]),
+   getCafeUpiConfig(pool,t[0].cafe_id),
+   pool.query('SELECT * FROM payment_requests WHERE session_id=?',[session.id])
+  ]);
+  const [items]=itemResult,[bill]=billResult,[request]=requestResult;
   const upiConfigured=upiConfig.upi_enabled&&validUpiVpa(upiConfig.upi_id);
   let paymentRequest=null,upiLink=null,upiQr=null;
-  const [[request]]=await pool.query('SELECT * FROM payment_requests WHERE session_id=?',[session.id]);
   if(request){
    paymentRequest={id:request.id,method:request.method,status:request.status,reference:request.reference,customer_reference:request.customer_reference};
    if(request.method==='UPI'&&['REQUESTED','PROOF_UPLOADED'].includes(request.status)&&upiConfigured){
@@ -3898,20 +3911,23 @@ app.post('/api/sessions/:id/pay-and-close',...admin,async(req,res)=>{
  }finally{conn.release();}
 });
 app.get('/api/reports/summary',...staff,async(_,res)=>{
- const [[sales]]=await pool.query("SELECT COALESCE(SUM(grand_total),0) revenue,COUNT(*) paid_bills FROM bills WHERE payment_status='PAID' AND DATE(paid_at)=CURDATE()");
- const [[orders]]=await pool.query("SELECT COUNT(*) total_orders FROM orders WHERE DATE(created_at)=CURDATE()");
- const [[tables]]=await pool.query("SELECT COUNT(DISTINCT table_id) active_tables FROM customer_sessions WHERE status<>'CLOSED'");
- const [[tableCount]]=await pool.query("SELECT COUNT(*) total_tables FROM cafe_tables WHERE active=1");
- const [[pending]]=await pool.query("SELECT COUNT(*) pending_orders FROM orders WHERE status IN ('NEW','ACCEPTED','PREPARING')");
- const [weeklySales]=await pool.query(`SELECT DATE(paid_at) day,COALESCE(SUM(grand_total),0) revenue
-  FROM bills WHERE payment_status='PAID' AND paid_at>=CURDATE()-INTERVAL 6 DAY
-  AND paid_at<CURDATE()+INTERVAL 1 DAY GROUP BY DATE(paid_at) ORDER BY day`);
- const [topItems]=await pool.query(`SELECT oi.item_name name,SUM(oi.quantity) quantity
-  FROM order_items oi JOIN orders o ON o.id=oi.order_id
-  WHERE o.status<>'CANCELLED' GROUP BY oi.item_name ORDER BY quantity DESC LIMIT 4`);
- const [payments]=await pool.query(`SELECT payment_method method,COALESCE(SUM(grand_total),0) amount
-  FROM bills WHERE payment_status='PAID' AND DATE(paid_at)=CURDATE()
-  GROUP BY payment_method`);
+ const [salesRows,orderRows,tableRows,tableCountRows,pendingRows,weeklySales,topItems,payments]=await Promise.all([
+  pool.query("SELECT COALESCE(SUM(grand_total),0) revenue,COUNT(*) paid_bills FROM bills WHERE payment_status='PAID' AND paid_at>=CURDATE() AND paid_at<CURDATE()+INTERVAL 1 DAY"),
+  pool.query("SELECT COUNT(*) total_orders FROM orders WHERE created_at>=CURDATE() AND created_at<CURDATE()+INTERVAL 1 DAY"),
+  pool.query("SELECT COUNT(DISTINCT table_id) active_tables FROM customer_sessions WHERE status<>'CLOSED'"),
+  pool.query("SELECT COUNT(*) total_tables FROM cafe_tables WHERE active=1"),
+  pool.query("SELECT COUNT(*) pending_orders FROM orders WHERE status IN ('NEW','ACCEPTED','PREPARING')"),
+  pool.query(`SELECT DATE(paid_at) day,COALESCE(SUM(grand_total),0) revenue
+   FROM bills WHERE payment_status='PAID' AND paid_at>=CURDATE()-INTERVAL 6 DAY
+   AND paid_at<CURDATE()+INTERVAL 1 DAY GROUP BY DATE(paid_at) ORDER BY day`),
+  pool.query(`SELECT oi.item_name name,SUM(oi.quantity) quantity
+   FROM order_items oi JOIN orders o ON o.id=oi.order_id
+   WHERE o.status<>'CANCELLED' GROUP BY oi.item_name ORDER BY quantity DESC LIMIT 4`),
+  pool.query(`SELECT payment_method method,COALESCE(SUM(grand_total),0) amount
+   FROM bills WHERE payment_status='PAID' AND paid_at>=CURDATE() AND paid_at<CURDATE()+INTERVAL 1 DAY
+   GROUP BY payment_method`)
+ ]);
+ const [sales]=salesRows,[orders]=orderRows,[tables]=tableRows,[tableCount]=tableCountRows,[pending]=pendingRows;
  res.json({revenue:sales.revenue,paid_bills:sales.paid_bills,total_orders:orders.total_orders,
   active_tables:tables.active_tables,total_tables:tableCount.total_tables,pending_orders:pending.pending_orders,
   weekly_sales:weeklySales,top_items:topItems,payments});

@@ -314,7 +314,6 @@ function CoffeeSection() {
   return (
     <section
       className="coffee-section"
-      id="coffee"
       ref={sectionRef}
     >
 
@@ -376,7 +375,7 @@ function CoffeeSection() {
           >
 
             <img
-              src="/images/cold-coffee.png"
+              src="/images/cold-coffee.webp"
               alt="Cold Coffee with Vanilla Ice Cream"
               className="coffee-image"
               loading="lazy"

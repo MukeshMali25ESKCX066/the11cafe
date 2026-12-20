@@ -1,7 +1,10 @@
 import {
+  lazy,
+  Suspense,
   useState,
   useEffect,
   useCallback,
+  useRef,
 } from "react";
 
 import { ScrollTrigger } from "gsap/ScrollTrigger";
@@ -18,25 +21,65 @@ import Preloader from "./components/Preloader";
 
 import Navbar from "./components/Navbar";
 
-// ==========================================
-// ANIMATED FOOD SECTIONS
-// ==========================================
-
 import Hero from "./components/Hero";
-import CoffeeSection from "./components/CoffeeSection";
-import BurgerSection from "./components/BurgerSection";
-import PizzaSection from "./components/PizzaSection";
 
-// ==========================================
-// WEBSITE COMPONENTS
-// ==========================================
+const CoffeeSection = lazy(() => import("./components/CoffeeSection"));
+const BurgerSection = lazy(() => import("./components/BurgerSection"));
+const PizzaSection = lazy(() => import("./components/PizzaSection"));
+const Menu = lazy(() => import("./components/Menu"));
+const About = lazy(() => import("./components/About"));
+const Gallery = lazy(() => import("./components/Gallery"));
+const Reviews = lazy(() => import("./components/Reviews"));
+const Contact = lazy(() => import("./components/Contact"));
+const Footer = lazy(() => import("./components/Footer"));
 
-import Menu from "./components/Menu";
-import About from "./components/About";
-import Gallery from "./components/Gallery";
-import Reviews from "./components/Reviews";
-import Contact from "./components/Contact";
-import Footer from "./components/Footer";
+function DeferredSection({ id, children, minHeight = "100svh" }) {
+  const sectionRef = useRef(null);
+  const [isNearViewport, setIsNearViewport] = useState(false);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section || !("IntersectionObserver" in window)) {
+      setIsNearViewport(true);
+      return undefined;
+    }
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setIsNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "500px 0px" }
+    );
+
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!isNearViewport) return undefined;
+    const frame = requestAnimationFrame(() => ScrollTrigger.refresh());
+    return () => cancelAnimationFrame(frame);
+  }, [isNearViewport]);
+
+  return (
+    <div
+      id={id}
+      ref={sectionRef}
+      className="homepage-deferred-section"
+      style={{ minHeight }}
+      data-home-nav-section
+    >
+      {isNearViewport ? (
+        <Suspense fallback={<div className="homepage-section-loading" aria-hidden="true" />}>
+          {children}
+        </Suspense>
+      ) : null}
+    </div>
+  );
+}
 
 // ==========================================
 // MAIN APPLICATION
@@ -149,35 +192,35 @@ function App() {
 
           {/* SECTION 2 - COLD COFFEE */}
 
-          <CoffeeSection />
+          <DeferredSection id="coffee"><CoffeeSection /></DeferredSection>
 
           {/* SECTION 3 - EXPLODING BURGER */}
 
-          <BurgerSection />
+          <DeferredSection id="burger"><BurgerSection /></DeferredSection>
 
           {/* SECTION 4 - ROTATING PIZZA */}
 
-          <PizzaSection />
+          <DeferredSection id="pizza"><PizzaSection /></DeferredSection>
 
           {/* SECTION 5 - INTERACTIVE MENU */}
 
-          <Menu />
+          <DeferredSection id="menu" minHeight="120svh"><Menu /></DeferredSection>
 
           {/* SECTION 6 - ABOUT US */}
 
-          <About />
+          <DeferredSection id="about"><About /></DeferredSection>
 
           {/* SECTION 7 - ANIMATED GALLERY */}
 
-          <Gallery />
+          <DeferredSection id="gallery"><Gallery /></DeferredSection>
 
           {/* SECTION 8 - GUEST REVIEWS */}
 
-          <Reviews />
+          <DeferredSection id="reviews"><Reviews /></DeferredSection>
 
           {/* SECTION 9 - CONTACT */}
 
-          <Contact />
+          <DeferredSection id="contact"><Contact /></DeferredSection>
 
         </main>
 
@@ -185,7 +228,7 @@ function App() {
             PREMIUM FOOTER
         ================================== */}
 
-        <Footer />
+        <DeferredSection id="footer" minHeight="320px"><Footer /></DeferredSection>
 
       </div>
 

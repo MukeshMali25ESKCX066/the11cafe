@@ -48,6 +48,31 @@ test('unpaid amount is calculated from total and verified payments', () => {
   assert.equal(readiness.outstandingBalance, 25);
 });
 
+test('zero-amount sessions need no payment or final-bill request but remain blocked by pending work', () => {
+  const zeroAmount = getSessionClosureReadiness({
+    sessionStatus: 'ACTIVE',
+    pendingOrders: 0,
+    pendingOrderPayments: 0,
+    pendingPaymentRequests: 0,
+    grandTotal: 0,
+    paidAmount: 0,
+    amountDue: 0
+  });
+  assert.equal(zeroAmount.eligible, true);
+  assert.equal(zeroAmount.autoCloseEligible, false);
+  assert.equal(zeroAmount.zeroAmountEligible, true);
+
+  const withPendingOrder = getSessionClosureReadiness({
+    sessionStatus: 'ACTIVE',
+    pendingOrders: 1,
+    grandTotal: 0,
+    paidAmount: 0,
+    amountDue: 0
+  });
+  assert.equal(withPendingOrder.eligible, false);
+  assert.equal(withPendingOrder.zeroAmountEligible, false);
+});
+
 test('a closed session cannot be closed again', () => {
   const readiness = getSessionClosureReadiness({
     ...settledSession,

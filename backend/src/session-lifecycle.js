@@ -19,6 +19,7 @@ export function getSessionClosureReadiness({
   const pendingOrderCount = nonNegativeNumber(pendingOrders);
   const pendingOrderPaymentCount = nonNegativeNumber(pendingOrderPayments);
   const pendingPaymentRequestCount = nonNegativeNumber(pendingPaymentRequests);
+  const zeroAmount = total === 0 && paid === 0 && due === 0;
   const reasons = [];
 
   if (sessionStatus === 'CLOSED') reasons.push('This session is already closed.');
@@ -31,6 +32,7 @@ export function getSessionClosureReadiness({
   return {
     eligible,
     autoCloseEligible: eligible && Boolean(finalBillRequestedAt),
+    zeroAmountEligible: eligible && zeroAmount,
     pendingOrders: pendingOrderCount,
     pendingOrderPayments: pendingOrderPaymentCount,
     pendingPaymentRequests: pendingPaymentRequestCount,

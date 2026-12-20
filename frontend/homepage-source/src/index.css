@@ -528,3 +528,12 @@ html.lenis body {
   }
 
 }
+
+.homepage-section-loading {
+  width: min(88%, 1120px);
+  min-height: 320px;
+  height: min(70svh, 640px);
+  margin: 15svh auto;
+  border-radius: 24px;
+  background: #eff7f2;
+}

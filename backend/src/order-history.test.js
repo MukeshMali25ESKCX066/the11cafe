@@ -45,12 +45,13 @@ test('history filters validate pagination and status values', () => {
 test('daily aggregation keeps collection on payment dates and excludes pending/rejected amounts from revenue', () => {
   const rows = utils.mergeDailyRows(
     [{date: '2026-01-01', orders: 2, gross_sales: 350, cancelled: 1, items_sold: 2, unique_customers: 1, average_order_value: 350}],
-    [{date: '2026-01-02', cash: 100, upi: 200, other_collected: 0}],
+    [{date: '2026-01-02', cash: 100, upi: 200, other_collected: 75}],
     [{date: '2026-01-02', pending_payments: 1, pending_amount: 80, rejected_payments: 1}]
   );
   assert.equal(rows.length, 2);
   assert.equal(rows[0].collected_revenue, 0);
   assert.equal(rows[1].collected_revenue, 300);
+  assert.equal(rows[1].other_collected, 75);
   assert.equal(rows[1].pending_amount, 80);
   assert.equal(rows[1].rejected_payments, 1);
 });

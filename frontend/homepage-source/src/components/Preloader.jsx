@@ -185,7 +185,7 @@ function Preloader({ onComplete }) {
         {
           y: 0,
 
-          duration: 1.8,
+          duration: 1.4,
 
           ease: "power2.inOut",
         },
@@ -286,7 +286,7 @@ function Preloader({ onComplete }) {
           ease: "sine.inOut",
         },
 
-        2.05
+        1.65
       );
 
       // Complete Content Exit
@@ -301,12 +301,12 @@ function Preloader({ onComplete }) {
 
           y: -25,
 
-          duration: 0.5,
+          duration: 0.35,
 
           ease: "power3.inOut",
         },
 
-        2.6
+        1.95
       );
 
       // Top Curtain Opening
@@ -317,12 +317,12 @@ function Preloader({ onComplete }) {
         {
           yPercent: -101,
 
-          duration: 0.9,
+          duration: 0.65,
 
           ease: "power4.inOut",
         },
 
-        2.9
+        2.15
       );
 
       // Bottom Curtain Opening
@@ -333,12 +333,12 @@ function Preloader({ onComplete }) {
         {
           yPercent: 101,
 
-          duration: 0.9,
+          duration: 0.65,
 
           ease: "power4.inOut",
         },
 
-        2.9
+        2.15
       );
 
       // Cleanup

@@ -21,13 +21,14 @@ function SmoothScroll({ children }) {
 
   useEffect(() => {
 
-    // Respect reduced motion settings
+    // Keep native touch scrolling and respect reduced motion settings
 
     const reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     );
+    const coarsePointer = window.matchMedia("(pointer: coarse)");
 
-    if (reducedMotion.matches) {
+    if (reducedMotion.matches || coarsePointer.matches) {
       return;
     }
 

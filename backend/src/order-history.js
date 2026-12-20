@@ -213,7 +213,7 @@ function mergeDailyRows(orderRows, paymentRows, requestRows) {
     day.upi = toNumber(row.upi);
     day.other_collected = toNumber(row.other_collected);
     day.verified_payments = toNumber(row.verified_payments);
-    day.collected_revenue = day.cash + day.upi + day.other_collected;
+    day.collected_revenue = day.cash + day.upi;
   }
   for (const row of requestRows) {
     const day = getDay(row.date);
@@ -253,9 +253,9 @@ async function getDailyAnalytics(pool, cafeId, range) {
       COALESCE(SUM(IF(p.method='CASH',p.amount,0)),0) cash,
       COALESCE(SUM(IF(p.method='UPI',p.amount,0)),0) upi,
       COALESCE(SUM(IF(p.method NOT IN ('CASH','UPI'),p.amount,0)),0) other_collected,
-      COUNT(*) verified_payments
+      COUNT(IF(p.method IN ('CASH','UPI') AND p.amount>0,1,NULL)) verified_payments
      FROM payments p
-     WHERE p.cafe_id=? AND p.payment_type IN ('ORDER','SESSION') AND p.verified_at IS NOT NULL${paymentRange.sql}
+     WHERE p.cafe_id=? AND p.payment_type IN ('ORDER','SESSION') AND p.verified_at IS NOT NULL AND p.amount>0${paymentRange.sql}
      GROUP BY DATE(CONVERT_TZ(p.verified_at,@@session.time_zone,'+05:30'))`,
     [cafeId, ...paymentRange.values]
   );

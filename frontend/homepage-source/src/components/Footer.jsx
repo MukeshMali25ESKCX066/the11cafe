@@ -283,7 +283,6 @@ function Footer() {
 
     <footer
       className="footer"
-      id="footer"
       ref={footerRef}
     >
 

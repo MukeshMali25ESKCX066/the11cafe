@@ -447,7 +447,6 @@ function About() {
 
     <section
       className="about-section"
-      id="about"
       ref={sectionRef}
     >
 
@@ -516,7 +515,7 @@ function About() {
 
               <img
                 ref={mainImageRef}
-                src="/images/about/cafe-interior.png"
+                src="/images/about/cafe-interior.webp"
                 alt="Green and white cafe interior concept"
                 className="about-main-image"
                 loading="lazy"
@@ -533,7 +532,7 @@ function About() {
 
               <img
                 ref={secondImageRef}
-                src="/images/about/coffee-making.png"
+                src="/images/about/coffee-making.webp"
                 alt="Barista preparing coffee with latte art"
                 className="about-secondary-image"
                 loading="lazy"

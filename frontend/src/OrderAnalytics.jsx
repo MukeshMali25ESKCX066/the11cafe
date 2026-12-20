@@ -39,32 +39,16 @@ const dateTimeLabel = value => value ? new Intl.DateTimeFormat('en-IN', {
 }).format(new Date(value)) : '—';
 
 const presets = [
-  ['TODAY', 'Today'], ['YESTERDAY', 'Yesterday'], ['LAST_7', 'Last 7 Days'], ['LAST_15', 'Last 15 Days'],
-  ['LAST_30', 'Last 30 Days'], ['THIS_WEEK', 'This Week'], ['LAST_WEEK', 'Last Week'],
-  ['THIS_MONTH', 'This Month'], ['LAST_MONTH', 'Last Month'], ['LAST_3_MONTHS', 'Last 3 Months'],
-  ['LAST_6_MONTHS', 'Last 6 Months'], ['THIS_YEAR', 'This Year'], ['ALL', 'All Time'], ['CUSTOM', 'Custom']
+  ['TODAY', 'Today'], ['LAST_7', '7 Days'], ['LAST_15', '15 Days'],
+  ['LAST_30', '30 Days'], ['THIS_MONTH', 'This Month'], ['CUSTOM', 'Custom']
 ];
 
 function rangeForPreset(preset, today) {
-  const date = dateFromKey(today);
-  const day = date.getUTCDay();
-  const mondayOffset = day === 0 ? -6 : 1 - day;
-  const thisWeek = addDays(today, mondayOffset);
-  const thisMonth = firstOfMonth(today);
-  const thisYear = `${today.slice(0, 4)}-01-01`;
   if (preset === 'TODAY') return {from: today, to: today};
-  if (preset === 'YESTERDAY') return {from: addDays(today, -1), to: addDays(today, -1)};
   if (preset === 'LAST_7') return {from: addDays(today, -6), to: today};
   if (preset === 'LAST_15') return {from: addDays(today, -14), to: today};
   if (preset === 'LAST_30') return {from: addDays(today, -29), to: today};
-  if (preset === 'THIS_WEEK') return {from: thisWeek, to: today};
-  if (preset === 'LAST_WEEK') return {from: addDays(thisWeek, -7), to: addDays(thisWeek, -1)};
-  if (preset === 'THIS_MONTH') return {from: thisMonth, to: today};
-  if (preset === 'LAST_MONTH') return {from: monthMove(thisMonth, -1), to: addDays(thisMonth, -1)};
-  if (preset === 'LAST_3_MONTHS') return {from: monthMove(thisMonth, -2), to: today};
-  if (preset === 'LAST_6_MONTHS') return {from: monthMove(thisMonth, -5), to: today};
-  if (preset === 'THIS_YEAR') return {from: thisYear, to: today};
-  if (preset === 'ALL') return {from: '', to: ''};
+  if (preset === 'THIS_MONTH') return {from: firstOfMonth(today), to: today};
   return null;
 }
 
@@ -183,7 +167,7 @@ function completeWeekRows(rows, range) {
   return result;
 }
 
-function ChartPanel({title, subtitle, rows, valueKey, kind, color, onSelect}) {
+function ChartPanel({title, subtitle, rows, valueKey, kind, color, onSelect, loading}) {
   const data = rows.slice(-(kind === 'line' ? 30 : 12));
   const width = 620;
   const height = 220;
@@ -203,7 +187,8 @@ function ChartPanel({title, subtitle, rows, valueKey, kind, color, onSelect}) {
   const barWidth = data.length ? Math.max(6, Math.min(34, chartWidth / data.length * 0.56)) : 18;
   return <section className="analytics-panel analytics-chart-panel">
     <div className="analytics-panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div><span className="analytics-chart-period">{data.length ? `${data.length} periods` : 'No activity'}</span></div>
-    {!data.length ? <div className="analytics-empty-chart">No records in this date range.</div> :
+    {loading ? <div className="analytics-empty-chart">Loading chart data…</div> :
+      !data.length ? <div className="analytics-empty-chart">No records in this date range.</div> :
       <div className="analytics-chart-scroll"><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
         {[0, 1, 2, 3].map(index => {
           const y = top + chartHeight * index / 3;
@@ -228,7 +213,7 @@ function ChartPanel({title, subtitle, rows, valueKey, kind, color, onSelect}) {
   </section>;
 }
 
-function DonutPanel({title, subtitle, rows, colors}) {
+function DonutPanel({title, subtitle, rows, colors, loading}) {
   const total = rows.reduce((sum, row) => sum + Number(row.value || 0), 0);
   let stop = 0;
   const gradient = rows.map((row, index) => {
@@ -238,10 +223,12 @@ function DonutPanel({title, subtitle, rows, colors}) {
   }).join(', ');
   return <section className="analytics-panel analytics-donut-panel">
     <div className="analytics-panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div></div>
-    <div className="analytics-donut-layout">
-      <div className="analytics-donut" style={{background: total ? `conic-gradient(${gradient})` : undefined}}><div><small>Total</small><b>{money(total)}</b></div></div>
-      <div className="analytics-legend">{rows.map((row, index) => <div key={row.label}><i style={{background: colors[index % colors.length]}}/><span>{row.label}</span><b>{money(row.value)}</b></div>)}</div>
-    </div>
+    {loading ? <div className="analytics-empty-chart">Loading payment data…</div> :
+      !total ? <div className="analytics-empty-chart">No collected payments in this date range.</div> :
+        <div className="analytics-donut-layout">
+          <div className="analytics-donut" style={{background: `conic-gradient(${gradient})`}}><div><small>Total</small><b>{money(total)}</b></div></div>
+          <div className="analytics-legend">{rows.map((row, index) => <div key={row.label}><i style={{background: colors[index % colors.length]}}/><span>{row.label}</span><b>{money(row.value)}</b></div>)}</div>
+        </div>}
   </section>;
 }
 
@@ -252,7 +239,6 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
   const [range, setRange] = useState({preset: 'LAST_30', ...initialRange});
   const [analytics, setAnalytics] = useState(null);
   const [calendarMonth, setCalendarMonth] = useState(today.slice(0, 7));
-  const [calendarData, setCalendarData] = useState(null);
   const [ordersData, setOrdersData] = useState(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -263,7 +249,11 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
   const [visibleDays, setVisibleDays] = useState(31);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [loadingOrders, setLoadingOrders] = useState(false);
-  const [error, setError] = useState('');
+  const [analyticsError, setAnalyticsError] = useState('');
+  const [ordersError, setOrdersError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [analyticsRetry, setAnalyticsRetry] = useState(0);
+  const [ordersRetry, setOrdersRetry] = useState(0);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => setView(initialView), [initialView]);
@@ -272,39 +262,36 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
     ? Boolean(range.from && range.to)
     : (Boolean(range.from && range.to) || (!range.from && !range.to));
   const rangeQuery = useMemo(() => queryString(range), [range.from, range.to]);
-  const calendarRange = useMemo(() => ({
-    from: `${calendarMonth}-01`,
-    to: lastOfMonth(`${calendarMonth}-01`)
-  }), [calendarMonth]);
-  const calendarQuery = useMemo(() => queryString(calendarRange), [calendarRange.from, calendarRange.to]);
 
   useEffect(() => {
     let active = true;
     if (!rangeReady) {
       setAnalytics(null);
+      setAnalyticsError('');
+      setLoadingAnalytics(false);
       return () => { active = false; };
     }
     setLoadingAnalytics(true);
-    setError('');
+    setAnalytics(null);
+    setAnalyticsError('');
     api(`/admin/order-history/analytics${rangeQuery ? `?${rangeQuery}` : ''}`)
       .then(data => { if (active) setAnalytics(data); })
-      .catch(requestError => { if (active) setError(requestError.message); })
+      .catch(requestError => { if (active) setAnalyticsError(requestError.message || 'Could not load order analytics.'); })
       .finally(() => { if (active) setLoadingAnalytics(false); });
     return () => { active = false; };
-  }, [api, rangeReady, rangeQuery]);
+  }, [api, rangeReady, rangeQuery, analyticsRetry]);
 
   useEffect(() => {
     let active = true;
-    api(`/admin/order-history/analytics?${calendarQuery}`)
-      .then(data => { if (active) setCalendarData(data); })
-      .catch(requestError => { if (active) setError(requestError.message); });
-    return () => { active = false; };
-  }, [api, calendarQuery]);
-
-  useEffect(() => {
-    let active = true;
-    if (view !== 'orders' || !rangeReady) return () => { active = false; };
+    if (view !== 'orders' || !rangeReady) {
+      setOrdersData(null);
+      setOrdersError('');
+      setLoadingOrders(false);
+      return () => { active = false; };
+    }
     setLoadingOrders(true);
+    setOrdersData(null);
+    setOrdersError('');
     const query = queryString(range, {
       page,
       page_size: 25,
@@ -315,12 +302,15 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
     });
     api(`/admin/order-history?${query}`)
       .then(data => { if (active) setOrdersData(data); })
-      .catch(requestError => { if (active) setError(requestError.message); })
+      .catch(requestError => { if (active) setOrdersError(requestError.message || 'Could not load order history.'); })
       .finally(() => { if (active) setLoadingOrders(false); });
     return () => { active = false; };
-  }, [api, view, rangeReady, rangeQuery, page, search, statusFilter, paymentFilter, methodFilter]);
+  }, [api, view, rangeReady, rangeQuery, page, search, statusFilter, paymentFilter, methodFilter, ordersRetry]);
 
-  const dailyRows = useMemo(() => fillDailyRows(analytics?.daily || [], range), [analytics?.daily, range.from, range.to]);
+  const dailyRows = useMemo(
+    () => analytics?.daily?.length ? fillDailyRows(analytics.daily, range) : [],
+    [analytics, range.from, range.to]
+  );
   const totalDays = range.from && range.to
     ? Math.floor((dateFromKey(range.to) - dateFromKey(range.from)) / 86400000) + 1
     : Infinity;
@@ -343,7 +333,7 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
     ? ((Number(thisWeek.collected_revenue) - Number(previousWeek.collected_revenue)) / Number(previousWeek.collected_revenue)) * 100
     : null;
 
-  const calendarRows = calendarData?.daily || [];
+  const calendarRows = analytics?.daily || [];
   const calendarMap = new Map(calendarRows.map(row => [row.date, row]));
   const firstDay = dateFromKey(`${calendarMonth}-01`).getUTCDay();
   const mondayOffset = firstDay === 0 ? 6 : firstDay - 1;
@@ -352,7 +342,11 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
     ...Array.from({length: mondayOffset}, () => null),
     ...Array.from({length: daysInMonth}, (_, index) => {
       const date = `${calendarMonth}-${String(index + 1).padStart(2, '0')}`;
-      return {date, ...calendarMap.get(date)};
+      return {
+        date,
+        inRange: Boolean(range.from && range.to && date >= range.from && date <= range.to),
+        ...calendarMap.get(date)
+      };
     })
   ];
   const maxCalendarRevenue = Math.max(0, ...calendarRows.map(row => Number(row.collected_revenue || 0)));
@@ -362,21 +356,32 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
   function choosePreset(preset) {
     if (preset === 'CUSTOM') {
       setRange(current => ({...current, preset}));
+      setPage(1);
       return;
     }
-    setRange({preset, ...(rangeForPreset(preset, today) || {from: '', to: ''})});
+    const nextRange = rangeForPreset(preset, today);
+    if (!nextRange) return;
+    setRange({preset, ...nextRange});
+    setCalendarMonth(nextRange.to.slice(0, 7));
     setPage(1);
   }
 
   function setCustomDate(key, value) {
-    setRange(current => {
-      const updated = {...current, preset: 'CUSTOM', [key]: value};
-      if (updated.from && updated.to && updated.from > updated.to) {
-        if (key === 'from') updated.to = updated.from;
-        else updated.from = updated.to;
-      }
-      return updated;
-    });
+    const updated = {...range, preset: 'CUSTOM', [key]: value};
+    if (updated.from && updated.to && updated.from > updated.to) {
+      if (key === 'from') updated.to = updated.from;
+      else updated.from = updated.to;
+    }
+    if (updated.to) setCalendarMonth(updated.to.slice(0, 7));
+    setRange(updated);
+    setPage(1);
+  }
+
+  function selectCalendarMonth(value) {
+    const from = `${value}-01`;
+    const to = lastOfMonth(from);
+    setCalendarMonth(value);
+    setRange({preset: 'CUSTOM', from, to});
     setPage(1);
   }
 
@@ -385,19 +390,21 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
     const from = value.length === 7 ? `${value}-01` : value;
     const to = value.length === 7 ? lastOfMonth(from) : value;
     setRange({preset: 'CUSTOM', from, to});
+    setCalendarMonth(value.slice(0, 7));
     setPage(1);
     setView('orders');
   }
 
   function selectCalendarDate(date) {
     setRange({preset: 'CUSTOM', from: date, to: date});
+    setCalendarMonth(date.slice(0, 7));
     setPage(1);
     setView('orders');
   }
 
   async function exportCsv() {
     setExporting(true);
-    setError('');
+    setExportError('');
     try {
       const token = localStorage.getItem('token');
       const query = queryString(range, {
@@ -419,7 +426,7 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (requestError) {
-      setError(requestError.message);
+      setExportError(requestError.message);
     } finally {
       setExporting(false);
     }
@@ -477,7 +484,15 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
       {!rangeReady && <p className="analytics-inline-error" role="alert">Select both a start and end date.</p>}
     </section>
 
-    {error && <div className="error analytics-error" role="alert">{error}</div>}
+    {analyticsError && <div className="error analytics-error" role="alert">
+      <span>{analyticsError}</span>
+      <button type="button" disabled={loadingAnalytics} onClick={() => setAnalyticsRetry(value => value + 1)}>Retry analytics</button>
+    </div>}
+    {ordersError && view === 'orders' && <div className="error analytics-error" role="alert">
+      <span>{ordersError}</span>
+      <button type="button" disabled={loadingOrders} onClick={() => setOrdersRetry(value => value + 1)}>Retry orders</button>
+    </div>}
+    {exportError && <div className="error analytics-error" role="alert">{exportError}</div>}
     {loadingAnalytics && <p className="analytics-loading" role="status">Updating report…</p>}
 
     {view !== 'orders' && <>
@@ -511,34 +526,41 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
 
     {view === 'analytics' && <>
       <div className="analytics-chart-grid">
-        <ChartPanel title="Revenue Trend" subtitle="Collected amount by payment date" rows={revenueRows} valueKey="collected_revenue" kind="line" color="#078357" onSelect={selectOrderDate}/>
-        <ChartPanel title="Orders Trend" subtitle="Orders by placed date" rows={orderRows} valueKey="orders" kind="bar" color="#27a77a" onSelect={selectOrderDate}/>
-        <ChartPanel title="Monthly Revenue" subtitle="Monthly verified collections" rows={monthlyRows} valueKey="collected_revenue" kind="bar" color="#0b7650" onSelect={selectOrderDate}/>
+        <ChartPanel title="Revenue Trend" subtitle="Verified cash and UPI collections by payment date" rows={revenueRows} valueKey="collected_revenue" kind="line" color="#078357" onSelect={selectOrderDate} loading={loadingAnalytics}/>
+        <ChartPanel title="Orders Trend" subtitle="Orders by placed date" rows={orderRows} valueKey="orders" kind="bar" color="#27a77a" onSelect={selectOrderDate} loading={loadingAnalytics}/>
+        <ChartPanel title="Monthly Revenue" subtitle="Verified cash and UPI collections" rows={monthlyRows} valueKey="collected_revenue" kind="bar" color="#0b7650" onSelect={selectOrderDate} loading={loadingAnalytics}/>
         <DonutPanel title="Cash vs UPI" subtitle="Verified collection methods" rows={[
-          {label: 'Cash received', value: summary.cash}, {label: 'UPI verified', value: summary.upi}, {label: 'Other collected', value: summary.other_collected}
-        ]} colors={['#078357', '#5dbd91', '#e3b851']}/>
-        <DonutPanel title="Category-wise Sales" subtitle="Snapshot categories; legacy items use their current category when available" rows={(analytics?.categories || []).slice(0, 6).map(item => ({label: item.name, value: item.revenue}))} colors={['#078357', '#36a878', '#81c89e', '#e3b851', '#527b8d', '#a8cfb4']}/>
+          {label: 'Cash received', value: summary.cash}, {label: 'UPI verified', value: summary.upi}
+        ]} colors={['#078357', '#5dbd91']} loading={loadingAnalytics}/>
+        <DonutPanel title="Category-wise Sales" subtitle="Historical item snapshots grouped by category" rows={(analytics?.categories || []).slice(0, 6).map(item => ({label: item.name, value: item.revenue}))} colors={['#078357', '#36a878', '#81c89e', '#e3b851', '#527b8d', '#a8cfb4']} loading={loadingAnalytics}/>
       </div>
       <div className="analytics-product-grid">
-        <ProductList title="Best-selling products" rows={analytics?.products || []} money={money}/>
-        <ProductList title="Least-selling products" rows={analytics?.least_sold || []} money={money}/>
+        <ProductList title="Best-selling products" rows={analytics?.products || []} money={money} loading={loadingAnalytics}/>
+        <ProductList title="Least-selling products" rows={analytics?.least_sold || []} money={money} loading={loadingAnalytics}/>
       </div>
-      <CalendarPanel month={calendarMonth} monthTitle={monthTitle} cells={calendarCells} maxRevenue={maxCalendarRevenue} onMove={amount => setCalendarMonth(monthMove(calendarMonth, amount))} onMoveTo={setCalendarMonth} onSelect={selectCalendarDate} money={money}/>
+      <CalendarPanel month={calendarMonth} monthTitle={monthTitle} cells={calendarCells} maxRevenue={maxCalendarRevenue} onMove={amount => selectCalendarMonth(monthMove(calendarMonth, amount))} onMoveTo={selectCalendarMonth} onSelect={selectCalendarDate} money={money} loading={loadingAnalytics}/>
       <section className="analytics-panel analytics-weekly-panel"><div className="analytics-panel-heading"><div><h2>Weekly Analytics</h2><p>Week starts Monday · collection excludes unverified and rejected requests.</p></div></div>
         <div className="analytics-table-scroll"><table><thead><tr><th>Week starting</th><th>Orders</th><th>Collected</th><th>Cash</th><th>UPI</th><th>Average order value</th></tr></thead><tbody>
           {weekGroups.slice(-12).reverse().map(week => <tr key={week.from}><td>{dateLabel(week.from)}</td><td>{number(week.orders)}</td><td>{money(week.collected_revenue)}</td><td>{money(week.cash)}</td><td>{money(week.upi)}</td><td>{money(week.orders ? week.collected_revenue / week.orders : 0)}</td></tr>)}
-          {!weekGroups.length && <tr><td colSpan="6" className="analytics-empty-cell">No weekly activity in this range.</td></tr>}
+          {!weekGroups.length && <tr><td colSpan="6" className="analytics-empty-cell">{loadingAnalytics ? 'Loading weekly data…' : 'No weekly activity in this range.'}</td></tr>}
+        </tbody></table></div>
+      </section>
+      <section className="analytics-panel analytics-monthly-overview">
+        <div className="analytics-panel-heading"><div><h2>Monthly Overview</h2><p>Monthly order volume and verified cash/UPI collections within the selected range.</p></div></div>
+        <div className="analytics-table-scroll"><table><thead><tr><th>Month</th><th>Orders</th><th>Collected</th><th>Cash</th><th>UPI</th><th>Items sold</th></tr></thead><tbody>
+          {monthlyRows.slice().reverse().map(row => <tr key={row.date}><td>{row.label}</td><td>{number(row.orders)}</td><td className="analytics-money">{money(row.collected_revenue)}</td><td>{money(row.cash)}</td><td>{money(row.upi)}</td><td>{number(row.items_sold)}</td></tr>)}
+          {!monthlyRows.length && <tr><td colSpan="6" className="analytics-empty-cell">{loadingAnalytics ? 'Loading monthly data…' : 'No monthly activity in this range.'}</td></tr>}
         </tbody></table></div>
       </section>
     </>}
 
     {view === 'reports' && <>
-      <CalendarPanel month={calendarMonth} monthTitle={monthTitle} cells={calendarCells} maxRevenue={maxCalendarRevenue} onMove={amount => setCalendarMonth(monthMove(calendarMonth, amount))} onMoveTo={setCalendarMonth} onSelect={selectCalendarDate} money={money}/>
+      <CalendarPanel month={calendarMonth} monthTitle={monthTitle} cells={calendarCells} maxRevenue={maxCalendarRevenue} onMove={amount => selectCalendarMonth(monthMove(calendarMonth, amount))} onMoveTo={selectCalendarMonth} onSelect={selectCalendarDate} money={money} loading={loadingAnalytics}/>
       <section className="analytics-panel analytics-daily-report">
         <div className="analytics-panel-heading"><div><h2>Daily Business Report</h2><p>Orders grouped by placed date; collections grouped by verified payment date. Select a row to inspect that date’s orders.</p></div><button type="button" className="analytics-export" onClick={exportDailyReport}>⇩ Export Daily Report</button></div>
         <div className="analytics-table-scroll"><table><thead><tr><th>Date</th><th>Orders</th><th>Collected revenue</th><th>Cash</th><th>UPI</th><th>Pending</th><th>Cancelled</th><th>Avg order value</th></tr></thead><tbody>
           {visibleDailyRows.map(row => <tr key={row.date} className="analytics-row-link" tabIndex="0" onClick={() => selectCalendarDate(row.date)} onKeyDown={event => {if (event.key === 'Enter' || event.key === ' ') {event.preventDefault();selectCalendarDate(row.date);}}}><td>{dateLabel(row.date)}</td><td>{number(row.orders)}</td><td className="analytics-money">{money(row.collected_revenue)}</td><td>{money(row.cash)}</td><td>{money(row.upi)}</td><td>{number(row.pending_payments)}</td><td>{number(row.cancelled)}</td><td>{money(row.orders > row.cancelled ? row.gross_sales / (row.orders - row.cancelled) : 0)}</td></tr>)}
-          {!visibleDailyRows.length && <tr><td colSpan="8" className="analytics-empty-cell">No activity for the selected period.</td></tr>}
+          {!visibleDailyRows.length && <tr><td colSpan="8" className="analytics-empty-cell">{loadingAnalytics ? 'Loading daily data…' : 'No activity for the selected period.'}</td></tr>}
         </tbody></table></div>
         {dailyRows.length > visibleDays && <button type="button" className="analytics-load-older" onClick={() => setVisibleDays(value => value + 31)}>Load older daily rows</button>}
       </section>
@@ -591,27 +613,28 @@ export default function OrderAnalytics({api, initialView = 'analytics'}) {
   </div>;
 }
 
-function ProductList({title, rows, money}) {
+function ProductList({title, rows, money, loading}) {
   const max = Math.max(1, ...rows.map(item => Number(item.quantity || 0)));
   return <section className="analytics-panel analytics-product-panel"><div className="analytics-panel-heading"><div><h2>{title}</h2><p>Historical item quantities and saved line prices</p></div></div>
-    {rows.length ? <div className="analytics-product-list">{rows.slice(0, 8).map((item, index) => <div className="analytics-product-row" key={`${item.name}-${index}`}>
+    {loading ? <div className="analytics-empty-chart">Loading product data…</div> :
+      rows.length ? <div className="analytics-product-list">{rows.slice(0, 8).map((item, index) => <div className="analytics-product-row" key={`${item.name}-${index}`}>
       <span className="analytics-product-rank">{index + 1}</span><div className="analytics-product-copy"><b>{item.name}</b><span><i style={{width: `${Math.max(4, Number(item.quantity) / max * 100)}%`}}/></span></div><strong>{number(item.quantity)} sold</strong><small>{money(item.revenue)}</small>
     </div>)}</div> : <div className="analytics-empty-chart">No product sales in this date range.</div>}
   </section>;
 }
 
-function CalendarPanel({month, monthTitle, cells, maxRevenue, onMove, onMoveTo, onSelect, money}) {
+function CalendarPanel({month, monthTitle, cells, maxRevenue, onMove, onMoveTo, onSelect, money, loading}) {
   return <section className="analytics-panel analytics-calendar-panel">
     <div className="analytics-panel-heading"><div><h2>Calendar Analytics</h2><p>Daily activity color represents collected revenue. Select a date to view its orders.</p></div>
       <div className="analytics-calendar-controls"><button type="button" onClick={() => onMove(-1)} aria-label="Previous month">‹</button><strong>{monthTitle}</strong><button type="button" onClick={() => onMove(1)} aria-label="Next month">›</button><input type="month" aria-label="Choose calendar month" value={month} onChange={event => event.target.value && onMoveTo(event.target.value)}/></div>
     </div>
-    <div className="analytics-calendar-grid">
+    {loading ? <div className="analytics-empty-chart">Loading calendar data…</div> : <div className="analytics-calendar-grid">
       {['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <b className="analytics-calendar-weekday" key={day}>{day}</b>)}
-      {cells.map((cell, index) => cell ? <button type="button" className="analytics-calendar-day" key={cell.date} onClick={() => onSelect(cell.date)}
+      {cells.map((cell, index) => cell ? <button type="button" className={`analytics-calendar-day ${cell.inRange ? '' : 'outside-range'}`} key={cell.date} disabled={!cell.inRange} onClick={() => onSelect(cell.date)}
         style={{'--day-strength': cell.collected_revenue && maxRevenue ? Math.max(.08, Number(cell.collected_revenue) / maxRevenue) : 0}}
         aria-label={`${cell.date}: ${number(cell.orders)} orders, ${money(cell.collected_revenue || 0)} collected`}>
         <b>{Number(cell.date.slice(-2))}</b><span>{cell.orders ? `${number(cell.orders)} orders` : '—'}</span><strong>{cell.collected_revenue ? money(cell.collected_revenue) : '—'}</strong>
       </button> : <span className="analytics-calendar-blank" key={`blank-${index}`}/>)}
-    </div>
+    </div>}
   </section>;
 }

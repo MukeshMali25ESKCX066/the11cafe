@@ -466,7 +466,7 @@ function Hero() {
             {/* PRODUCT IMAGE */}
 
             <img
-              src="/images/kulhad-chai.png"
+              src="/images/kulhad-chai.webp"
               alt="Special Tandoori Chai in a kulhad"
               className="kulhad-image"
               fetchPriority="high"

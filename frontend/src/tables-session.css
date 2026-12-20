@@ -198,6 +198,201 @@
   gap: 5px;
 }
 
+.session-overview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px;
+  border: var(--border);
+  border-radius: var(--radius-small);
+  background: var(--light-green);
+  color: var(--text-secondary);
+  font-size: 9px;
+}
+
+.session-overview-meta b {
+  color: var(--primary);
+}
+
+.session-overview-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.session-overview-metrics article {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 4px;
+  border: var(--border);
+  border-radius: var(--radius-small);
+  background: var(--light-green);
+  text-align: center;
+}
+
+.session-overview-metrics article span {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 8px;
+}
+
+.session-overview-metrics article b {
+  overflow: hidden;
+  color: var(--primary);
+  font-family: var(--heading-font);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-overview-order-card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px;
+  border: var(--border);
+  border-radius: var(--radius-small);
+  background: var(--white);
+}
+
+.session-overview-order-heading,
+.session-overview-order-heading > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.session-overview-order-heading > span:first-child {
+  min-width: 0;
+}
+
+.session-overview-order-heading b,
+.session-overview-order-heading strong {
+  color: var(--text-primary);
+  font-size: 10px;
+}
+
+.session-overview-order-heading small {
+  color: var(--text-muted);
+  font-size: 8px;
+}
+
+.session-overview-order-heading i {
+  font-style: normal;
+}
+
+.session-overview-order-card ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.session-overview-order-card li {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 9px;
+}
+
+.session-overview-order-card li span {
+  overflow-wrap: anywhere;
+}
+
+.session-overview-order-card li b {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+}
+
+.session-overview-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.session-overview-order-actions button {
+  min-height: 27px;
+  padding: 5px 7px;
+  border-radius: var(--radius-full);
+  background: var(--mint);
+  color: var(--primary);
+  font-size: 8px;
+}
+
+.session-overview-payment-section,
+.session-overview-quick-actions {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: var(--border);
+  scroll-margin: 10px;
+}
+
+.session-overview-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.session-overview-action-grid button {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 5px;
+  border: var(--border);
+  border-radius: var(--radius-small);
+  background: var(--mint);
+  color: var(--primary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.session-overview-action-grid button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.session-overview-close-button {
+  min-height: 40px;
+  background: var(--primary);
+  box-shadow: var(--shadow-small);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.zero-amount-notice {
+  display: grid;
+  gap: 3px;
+  padding: 9px;
+  border: 1px solid rgba(8, 131, 87, 0.24);
+  border-radius: var(--radius-small);
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.zero-amount-notice strong {
+  font-size: 11px;
+}
+
+.zero-amount-notice span {
+  color: var(--text-secondary);
+  font-size: 9px;
+}
+
+.session-payment-proof-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
 .session-overview-order {
   display: grid;
   grid-template-columns: 35px minmax(0, 1fr) auto;
@@ -676,22 +871,31 @@
     visibility: hidden !important;
   }
 
+  .session-management-panel,
+  .session-panel-content {
+    display: block !important;
+    max-height: none !important;
+    overflow: visible !important;
+    position: static !important;
+  }
+
   .session-bill-sheet,
   .session-bill-sheet * {
     visibility: visible !important;
   }
 
   .session-bill-sheet {
-    position: absolute;
-    inset: 0;
+    position: static;
     width: 100%;
-    padding: 30px;
+    padding: 0;
     border: 0;
     background: var(--white);
     color: var(--black);
   }
 
-  .session-action-row {
+  .session-action-row,
+  .session-overview-action-grid,
+  .session-overview-order-actions {
     display: none !important;
   }
 }
