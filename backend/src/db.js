@@ -36,14 +36,19 @@ if (databaseUrl) {
 let sslConfig;
 if (useSsl) {
   let ca;
-  if (process.env.DB_SSL_CA_PATH) {
-    ca = fs.readFileSync(process.env.DB_SSL_CA_PATH, 'utf8');
-  } else if (process.env.DB_SSL_CA) {
-    ca = process.env.DB_SSL_CA.replace(/\\n/g, '\n');
+  const caPath = String(process.env.DB_SSL_CA_PATH || '').trim();
+  const caValue = String(process.env.DB_SSL_CA || '').trim();
+  if (caPath) {
+    if (!fs.existsSync(caPath)) {
+      throw new Error(`DB_SSL_CA_PATH does not exist: ${caPath}`);
+    }
+    ca = fs.readFileSync(caPath, 'utf8');
+  } else if (caValue) {
+    ca = caValue.replace(/\\n/g, '\n');
   } else {
-    throw new Error('DB_SSL is enabled but DB_SSL_CA or DB_SSL_CA_PATH is missing');
+    console.warn('DB_SSL is enabled without DB_SSL_CA or DB_SSL_CA_PATH; using the host trust store.');
   }
-  sslConfig = {ca, rejectUnauthorized: true};
+  sslConfig = { ...(ca ? { ca } : {}), rejectUnauthorized: true };
 }
 
 export const pool = mysql.createPool({

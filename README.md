@@ -62,7 +62,7 @@ From **Dashboard → Menu → Smart Import**, upload one `.xlsx` or `.csv` file,
 
 Review the matched image and all five menu fields before publishing. Missing fields or photos block publishing until those rows are completed or excluded; duplicate existing items default to **Skip** and can be changed to **Update**. New categories are created on confirmation. The importer accepts up to 100 items per batch. Import History supports admin rollback: added items are taken out of stock and updated items are restored only if they have not changed since import.
 
-`npm start` runs the idempotent database migration before starting the API. For local development with `npm run dev`, run `npm run migrate` first.
+`npm start` starts the API only. Run `npm run migrate` separately (and before deployment) to apply database migrations; Render is configured with `preDeployCommand: npm run migrate`.
 
 ### 3. Frontend
 ```bash
@@ -125,7 +125,7 @@ The repository includes `frontend/vercel.json` for the Vite single-page app and 
 3. In Vercel, set the project Root Directory to `frontend`.
 4. Set `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
 5. Set Render `FRONTEND_URL` and `PUBLIC_BASE_URL` to your Vercel production origin.
-6. Set Render's `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment values before the one-time seed. Render's `npm start` automatically applies database migrations on each deployment. Run `npm run seed:homepage-menu` and `npm run seed` in the backend once for the deployed database.
+6. Set Render's `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment values before the one-time seed. Render runs `npm run migrate` as the pre-deploy command and starts the API with `node src/server.js`. It does not seed or migrate on every service restart. Run `npm run seed:homepage-menu` and `npm run seed` once in the backend for the deployed database only when initial seed data is needed.
 
 Menu photos and payment proof images are stored on the API filesystem. Render's ephemeral filesystem can lose uploads after restart or redeploy; use persistent/object storage before relying on uploads in production.
 

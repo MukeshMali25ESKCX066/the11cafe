@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon src/server.js",
-    "prestart": "node src/migrate.js",
     "start": "node src/server.js",
     "seed": "node src/seed.js",
     "seed:homepage-menu": "node src/seedHomepageMenu.js",
@@ -13,6 +12,7 @@
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",

@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import rateLimit from 'express-rate-limit';
+import compression from 'compression';
 import {Server as SocketServer} from 'socket.io';
 import { pool } from './db.js';
 import {computeOrderProgress, getProgressMilestones} from './order-tracking.js';
@@ -46,10 +47,10 @@ import {
 } from './auth-security.js';
 dotenv.config();
 const app = express();
-const trustedProxyCidrs=String(process.env.TRUSTED_PROXY_CIDRS||'').split(',').map(value=>value.trim()).filter(Boolean);
-app.set('trust proxy',trustedProxyCidrs.length?trustedProxyCidrs:false);
+app.set('trust proxy', 1);
+app.use(compression({ threshold: 1024 }));
 const httpServer=createServer(app);
-const allowedOrigins = new Set((process.env.FRONTEND_URL || 'http://localhost:5173,http://localhost:5174').split(',').map(origin=>origin.trim()).filter(Boolean));
+const allowedOrigins = new Set((process.env.FRONTEND_URL || (process.env.NODE_ENV !== 'production' ? 'http://localhost:5173,http://localhost:5174' : '')).split(',').map(origin=>origin.trim()).filter(Boolean));
 if(process.env.NODE_ENV!=='production'){
  for(const origin of ['http://localhost:5173','http://localhost:5174','http://127.0.0.1:5173','http://127.0.0.1:5174'])allowedOrigins.add(origin);
 }
@@ -896,6 +897,11 @@ function handleTwoFactorError(res,error,action,message){
  console.error(`${action}:`,error);
  return res.status(500).json({error:message});
 }
+
+app.get('/health',(_req,res)=>{
+ res.set('Cache-Control','no-store');
+ res.status(200).json({ok:true,brand:'The Elevene 11 Cafe'});
+});
 
 app.get('/api/health',async(_,res)=>{
  try{
@@ -3075,10 +3081,17 @@ app.post('/api/admin/sessions/:id/close',...admin,async(req,res)=>{
 
 // Public homepage menu. Customers only see items that are currently available.
 app.get('/api/public/menu',async(_,res)=>{
+ const cacheKey='public-menu';
+ if(globalThis.__publicMenuCache?.expiresAt> Date.now()){
+  res.set('Cache-Control','public, max-age=60, stale-while-revalidate=240');
+  return res.json(globalThis.__publicMenuCache.payload);
+ }
  try{
   const [items]=await pool.query(`SELECT m.id,m.name,m.description,m.price,m.image_url,c.name category
    FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id
    WHERE m.available=1 ORDER BY c.name,m.name`);
+  globalThis.__publicMenuCache={expiresAt:Date.now()+60*1000,payload:items};
+  res.set('Cache-Control','public, max-age=60, stale-while-revalidate=240');
   res.json(items);
  }catch(error){
   console.error('Public homepage menu failed:',error);
@@ -3973,8 +3986,8 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
  }
 });
 
-const port=process.env.PORT||5000;
-httpServer.listen(port,()=>console.log(`Elevene 11 Cafe API running on ${port}`));
+const port=Number(process.env.PORT||10000);
+httpServer.listen(port,'0.0.0.0',()=>console.log(`Elevene 11 Cafe API running on port ${port}`));
 const notificationReminderInterval=setInterval(()=>{
  dispatchDueNotificationReminders().catch(error=>{
   console.error('Scheduled notification reminder dispatch failed:',error);

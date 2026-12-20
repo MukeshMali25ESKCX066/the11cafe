@@ -48,4 +48,7 @@
 }
 .menu-upload-preview img{width:auto;height:auto;max-width:76px;max-height:60px;object-fit:contain;background:#f4faf7}
 .menu-image-quality-warning{margin:0;padding:8px 10px;border:1px solid #f1dfae;border-radius:8px;background:#fff9e8;color:#815c12;font-size:10px;line-height:1.45}
+.dashboard-error-boundary{min-height:100vh;display:grid;place-content:center;justify-items:center;padding:24px;text-align:center;background:#f4fbf8;color:#174f43}
+.dashboard-error-boundary p{max-width:520px;color:#627d74}
+.overview-loading{margin:0 0 12px;padding:10px 12px;border:1px solid #e4eee9;border-radius:10px;background:#fff;color:#627d74;font-size:13px}
 .route-loading{min-height:180px;display:grid;place-items:center;color:#6b8277;font-size:14px}
