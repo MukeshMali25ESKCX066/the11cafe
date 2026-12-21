@@ -4,7 +4,6 @@ import { getSessionClosureReadiness } from './session-lifecycle.js';
 
 const settledSession = {
   sessionStatus: 'ACTIVE',
-  finalBillRequestedAt: '2026-01-01T10:00:00Z',
   pendingOrders: 0,
   pendingOrderPayments: 0,
   pendingPaymentRequests: 0,
@@ -13,14 +12,10 @@ const settledSession = {
   amountDue: 0
 };
 
-test('a settled session can auto-close only after final bill was requested', () => {
+test('a settled session is eligible only for a separate manual close', () => {
   const ready = getSessionClosureReadiness(settledSession);
   assert.equal(ready.eligible, true);
-  assert.equal(ready.autoCloseEligible, true);
-
-  const manualOnly = getSessionClosureReadiness({ ...settledSession, finalBillRequestedAt: null });
-  assert.equal(manualOnly.eligible, true);
-  assert.equal(manualOnly.autoCloseEligible, false);
+  assert.equal('autoCloseEligible' in ready, false);
 });
 
 test('pending orders, payments, or outstanding balance block session closure', () => {
@@ -33,8 +28,23 @@ test('pending orders, payments, or outstanding balance block session closure', (
   });
 
   assert.equal(readiness.eligible, false);
-  assert.equal(readiness.autoCloseEligible, false);
-  assert.equal(readiness.reasons.length, 4);
+  assert.equal(readiness.reasons.length, 3);
+  assert.deepEqual(readiness.blockers.map(blocker => blocker.code), [
+    'orders_pending', 'payments_pending', 'outstanding_balance'
+  ]);
+});
+
+test('closure blockers identify unverified UPI and unreceived cash separately', () => {
+  const readiness = getSessionClosureReadiness({
+    ...settledSession,
+    pendingOrderPayments: 2,
+    pendingUpiPayments: 1,
+    pendingCashPayments: 1
+  });
+
+  assert.deepEqual(readiness.blockers.map(blocker => blocker.code), [
+    'upi_unverified', 'cash_unreceived'
+  ]);
 });
 
 test('unpaid amount is calculated from total and verified payments', () => {
@@ -59,7 +69,6 @@ test('zero-amount sessions need no payment or final-bill request but remain bloc
     amountDue: 0
   });
   assert.equal(zeroAmount.eligible, true);
-  assert.equal(zeroAmount.autoCloseEligible, false);
   assert.equal(zeroAmount.zeroAmountEligible, true);
 
   const withPendingOrder = getSessionClosureReadiness({
@@ -78,7 +87,6 @@ test('a closed session cannot be closed again', () => {
     ...settledSession,
     sessionStatus: 'CLOSED'
   });
-
   assert.equal(readiness.eligible, false);
   assert.deepEqual(readiness.reasons, ['This session is already closed.']);
 });

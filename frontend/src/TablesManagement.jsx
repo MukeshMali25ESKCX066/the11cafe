@@ -102,6 +102,10 @@ function TablesManagement({api, role}) {
   const overviewPaymentsRef = useRef(null);
   const [sessionError, setSessionError] = useState('');
   const [sessionLoading, setSessionLoading] = useState(false);
+  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
+  const [closeDialogSession, setCloseDialogSession] = useState(null);
+  const [closeConfirmed, setCloseConfirmed] = useState(false);
+  const [closeError, setCloseError] = useState('');
   const [tableLoading, setTableLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -218,6 +222,8 @@ function TablesManagement({api, role}) {
   const outstanding = Number(session?.closure_readiness?.outstandingBalance ??
     session?.amount_due ?? session?.grand_total ?? 0);
   const sessionOrders = session?.orders || [];
+  const sessionPendingPaymentCount = Number(session?.pending_order_payments || 0)
+    + Number(session?.pending_payment_requests || 0);
   const newOrderCount = sessionOrders.filter(order => order.status === 'NEW').length;
   const billOrders = sessionOrders.filter(order => order.status !== 'CANCELLED');
   const statusCounts = {
@@ -426,13 +432,18 @@ function TablesManagement({api, role}) {
 
   async function verifyOrderPayment(request) {
     if (role !== 'ADMIN') return;
-    const estimateValue = window.prompt('Preparation estimate for this order in minutes (1–240):', '15');
+    const maxPrepMinutes = Number(session?.max_prep_minutes) || 120;
+    const estimateValue = window.prompt(`Preparation estimate for this order in minutes (1–${maxPrepMinutes}):`, '15');
     if (estimateValue === null) return;
     const estimatedMinutes = Number(estimateValue);
-    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1 || estimatedMinutes > 240) {
-      setError('Enter an estimated preparation time from 1 to 240 minutes.');
+    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1 || estimatedMinutes > maxPrepMinutes) {
+      setError(`Enter an estimated preparation time from 1 to ${maxPrepMinutes} minutes.`);
       return;
     }
+    const receivedAmount = request.method === 'CASH'
+      ? window.prompt('Cash amount actually received (₹):', String(request.amount ?? ''))
+      : undefined;
+    if (request.method === 'CASH' && receivedAmount === null) return;
     const confirmation = request.method === 'CASH'
       ? 'Confirm that the cash amount was physically received.'
       : 'Confirm that the UPI credit appears in the cafe bank or UPI account. A screenshot or UTR alone is not verification.';
@@ -440,7 +451,11 @@ function TablesManagement({api, role}) {
     await runAction(
       () => api(`/admin/order-payments/${request.id}/verify`, {
         method: 'POST',
-        body: JSON.stringify({estimated_minutes: estimatedMinutes})
+        body: JSON.stringify({
+          prep_minutes: estimatedMinutes,
+          received_amount: receivedAmount,
+          idempotency_key: crypto.randomUUID()
+        })
       }),
       request.method === 'CASH' ? 'Cash received and order accepted.' : 'UPI payment verified and order accepted.'
     );
@@ -460,18 +475,64 @@ function TablesManagement({api, role}) {
   }
 
   async function closeSession() {
-    if (!session?.closure_readiness?.eligible || role !== 'ADMIN') return;
-    const confirmation = zeroAmountEligible
-      ? `Close ${session.table_name}? This is a ₹0 session; no payment is required.`
-      : `Close ${session.table_name}? All orders are complete and the bill is settled.`;
-    if (!window.confirm(confirmation)) return;
+    if (!session?.session_id || role !== 'ADMIN' || busy) return;
+    setBusy(true);
+    setError('');
+    setCloseError('');
+    setCloseConfirmed(false);
+    try {
+      const current = await api(`/admin/sessions/${session.session_id}`);
+      setCloseDialogSession(current);
+      setCloseDialogOpen(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function extendSession() {
+    if (!session?.session_id || role !== 'ADMIN' || busy) return;
     await runAction(
-      () => api(`/admin/sessions/${session.session_id}/close`, {
-        method: 'POST',
-        body: JSON.stringify({})
-      }),
-      'Table session closed.'
+      () => api(`/admin/sessions/${session.session_id}/extend`, {method: 'POST'}),
+      'Session activity window extended.'
     );
+  }
+
+  async function confirmSessionClose() {
+    if (!closeDialogSession?.session_id || !closeConfirmed || busy) return;
+    setBusy(true);
+    setCloseError('');
+    setError('');
+    try {
+      await api(`/admin/sessions/${closeDialogSession.session_id}/close`, {
+        method: 'POST',
+        body: JSON.stringify({confirmed: true})
+      });
+      setCloseDialogOpen(false);
+      setCloseDialogSession(null);
+      setCloseConfirmed(false);
+      setSession(null);
+      sessionLoadedId.current = null;
+      setMessage(`Session #${closeDialogSession.session_id} closed. The table is available for the next customer.`);
+      await loadTables();
+    } catch (requestError) {
+      setCloseError(requestError.message);
+      if (requestError.readiness) {
+        setCloseDialogSession(current => current ? {
+          ...current,
+          closure_readiness: requestError.readiness
+        } : current);
+      }
+      try {
+        const latest = await api(`/admin/sessions/${closeDialogSession.session_id}`);
+        setCloseDialogSession(latest);
+      } catch (refreshError) {
+        console.error('Session closure preview refresh failed:', refreshError);
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   function printBill() {
@@ -503,7 +564,6 @@ function TablesManagement({api, role}) {
   const finalPaymentCanBeRejected = role === 'ADMIN'
     && paymentRequestStatuses.includes(session?.payment_request_status);
   const canRequestBill = session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at;
-  const canClose = role === 'ADMIN' && Boolean(session?.closure_readiness?.eligible);
   const zeroAmountEligible = Boolean(session?.closure_readiness?.zeroAmountEligible);
   const orderPaymentStatus = order => {
     const request = orderPaymentRequests.find(item => Number(item.order_id) === Number(order.id));
@@ -727,8 +787,8 @@ function TablesManagement({api, role}) {
       {session.closure_readiness?.reasons?.length > 0 && (
         <div className="session-closure-reasons"><b>Cannot close yet</b><ul>{session.closure_readiness.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>
       )}
-      {role === 'ADMIN' && <button type="button" className="session-close-button" disabled={!canClose || busy} onClick={closeSession}>
-        {busy ? 'Please wait…' : 'Close Session'}
+      {role === 'ADMIN' && <button type="button" className="session-close-button" disabled={busy} onClick={closeSession}>
+        {busy ? 'Please wait…' : 'CLOSE SESSION MANUALLY'}
       </button>}
       {role !== 'ADMIN' && <p className="session-payment-note">Session closing and payment verification require an administrator.</p>}
     </>;
@@ -752,6 +812,10 @@ function TablesManagement({api, role}) {
         <article><span>Pending payment</span><b>{money(pendingPaymentTotal)}</b></article>
         <article><span>Outstanding</span><b>{money(outstanding)}</b></article>
       </div>
+      {role === 'ADMIN' && <button type="button" className="session-close-button session-overview-close-button"
+        disabled={busy || sessionLoading} onClick={closeSession}>
+        {busy ? 'Please wait…' : 'CLOSE SESSION MANUALLY'}
+      </button>}
       <div className="session-payment-breakdown compact">
         <div><span>Cash received</span><b>{money(verifiedByMethod.CASH)}</b></div>
         <div><span>UPI verified</span><b>{money(verifiedByMethod.UPI)}</b></div>
@@ -804,9 +868,6 @@ function TablesManagement({api, role}) {
         {session.closure_readiness?.reasons?.length > 0 && (
           <div className="session-closure-reasons"><b>Session closure requirements</b><ul>{session.closure_readiness.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>
         )}
-        {role === 'ADMIN' && <button type="button" className="session-close-button session-overview-close-button" disabled={!canClose || busy} onClick={closeSession}>
-          {busy ? 'Please wait…' : 'Close Session'}
-        </button>}
         {role !== 'ADMIN' && <p className="session-payment-note">Session closing and payment verification require an administrator.</p>}
       </section>
     </>;
@@ -896,6 +957,9 @@ function TablesManagement({api, role}) {
                   <div className="managed-table-live-meta">
                     <span>{table.session_id ? `Duration · ${tableSessionDuration(table)}` : 'No active session'}</span>
                     <b>{table.session_id ? money(table.grand_total) : '—'}</b>
+                    {table.session_id && <small>Last activity · {formatDateTime(table.last_activity_at)}</small>}
+                    {Number(table.pending_payment_count) > 0
+                      && <small className="managed-table-pending-count">{table.pending_payment_count} pending payment{Number(table.pending_payment_count) === 1 ? '' : 's'}</small>}
                   </div>
                   <div className="managed-table-actions">
                     <button type="button" className="primary">◉ View Details</button>
@@ -918,7 +982,15 @@ function TablesManagement({api, role}) {
             {session ? <>
               <div className="session-header-details">
                 <span>Session #{session.session_id} · {formatDuration(session.session_duration_minutes)}</span>
-                <small>Started {formatDateTime(session.started_at)} · {sessionOrders.length} orders · {money(session.grand_total)}</small>
+                <small>Started {formatDateTime(session.started_at)} · Last activity {formatDateTime(session.last_activity_at)}</small>
+                <small>{sessionOrders.length} orders · {sessionPendingPaymentCount} pending payments · {money(session.grand_total)}</small>
+                {session.inactivity_warning && <p className="session-inactivity-warning" role="status">
+                  No activity for {formatDuration(session.inactive_minutes)}. This is a warning only; sessions are never closed automatically.
+                </p>}
+                {role === 'ADMIN' && <button type="button" className="session-extend-button"
+                  disabled={busy || sessionLoading} onClick={extendSession}>
+                  {busy ? 'Please wait…' : 'Extend Session'}
+                </button>}
               </div>
               <nav className="session-panel-tabs" aria-label="Session management sections">
                 {[
@@ -967,6 +1039,40 @@ function TablesManagement({api, role}) {
           <img src="/logo.png" alt="Cafe logo"/>
         </section>
       </div>
+
+      {closeDialogOpen && closeDialogSession && <div className="session-close-overlay" role="presentation"
+        onMouseDown={event => {if (event.target === event.currentTarget && !busy) setCloseDialogOpen(false);}}>
+        <section className="session-close-dialog" role="dialog" aria-modal="true" aria-labelledby="session-close-title">
+          <header>
+            <div><small>ADMIN ACTION</small><h2 id="session-close-title">Close Table Session</h2></div>
+            <button type="button" aria-label="Cancel session closure" disabled={busy} onClick={() => setCloseDialogOpen(false)}>×</button>
+          </header>
+          <p>Review the latest totals before closing. Closing this session preserves its orders, payments and ledger history.</p>
+          <dl>
+            <div><dt>Table</dt><dd>{closeDialogSession.table_name}</dd></div>
+            <div><dt>Session ID</dt><dd>#{closeDialogSession.session_id}</dd></div>
+            <div><dt>Total orders</dt><dd>{Number(closeDialogSession.total_orders || closeDialogSession.orders?.length || 0)}</dd></div>
+            <div><dt>Final bill</dt><dd>{money(closeDialogSession.grand_total)}</dd></div>
+            <div><dt>Cash received</dt><dd>{money(closeDialogSession.cash_received)}</dd></div>
+            <div><dt>Verified UPI</dt><dd>{money(closeDialogSession.upi_verified)}</dd></div>
+            <div className="session-close-outstanding"><dt>Outstanding</dt><dd>{money(closeDialogSession.closure_readiness?.outstandingBalance ?? closeDialogSession.amount_due)}</dd></div>
+          </dl>
+          {closeDialogSession.closure_readiness?.reasons?.length > 0 && <div className="session-closure-reasons" role="alert">
+            <b>Closure blocked until these are resolved</b>
+            <ul>{closeDialogSession.closure_readiness.reasons.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
+          </div>}
+          {closeError && <p className="error" role="alert">{closeError}</p>}
+          <label className="session-close-confirm">
+            <input type="checkbox" checked={closeConfirmed} onChange={event => setCloseConfirmed(event.target.checked)}/>
+            <span>I confirm that this is the correct table session and want to close it.</span>
+          </label>
+          <footer>
+            <button type="button" disabled={busy} onClick={() => setCloseDialogOpen(false)}>Cancel</button>
+            <button type="button" className="primary" disabled={!closeConfirmed || !closeDialogSession.closure_readiness?.eligible || busy}
+              onClick={confirmSessionClose}>{busy ? 'Closing…' : 'Confirm & Close Session'}</button>
+          </footer>
+        </section>
+      </div>}
 
       {qr && <div className="modal qr-modal" role="dialog" aria-modal="true" aria-label="Table QR code">
         <div className="modal-card">

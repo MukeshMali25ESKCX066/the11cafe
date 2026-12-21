@@ -506,6 +506,9 @@ function readSavedCustomerCart(token){
   return{};
  }
 }
+function customerOrderRequestStorageKey(tableToken,sessionCode,clientToken){
+ return `e11_customer_order_request_${tableToken}_${sessionCode}_${clientToken}`;
+}
 function Customer(){
  const{token,orderId}=useParams(),navigate=useNavigate(),location=useLocation();
  const[data,setData]=useState(null),[cart,setCart]=useState(()=>readSavedCustomerCart(token)),[message,setMessage]=useState(''),[review,setReview]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null),[proofPreviewUrl,setProofPreviewUrl]=useState(''),[upiLaunchMessage,setUpiLaunchMessage]=useState(''),[upiCopied,setUpiCopied]=useState(false),[selectedCategory,setSelectedCategory]=useState('All'),[couponOpen,setCouponOpen]=useState(false),[couponCode,setCouponCode]=useState(''),[couponMessage,setCouponMessage]=useState('');
@@ -514,6 +517,12 @@ function Customer(){
  const orderRequestId=useRef(null),orderInFlight=useRef(false),sessionRefreshInFlight=useRef(false),endedSessionCode=useRef(null),proofInput=useRef(null),reviewSettingLoaded=useRef(false);
  const servedRedirect=useRef(null);
  const clientToken=useState(()=>{let value=sessionStorage.getItem('e11_customer_device');if(!value){value=crypto.randomUUID();sessionStorage.setItem('e11_customer_device',value)}return value})[0];
+ const requestStorageKey=data?.session?.code?customerOrderRequestStorageKey(token,data.session.code,clientToken):'';
+ function clearOrderRequestId(){
+  orderRequestId.current=null;
+  if(!requestStorageKey)return;
+  try{sessionStorage.removeItem(requestStorageKey)}catch(error){console.error('Could not clear the saved order request ID:',error)}
+ }
  const itemCount=Object.values(cart).reduce((total,quantity)=>total+quantity,0);
  const cartItems=useMemo(()=>data?.menu.filter(item=>cart[item.id]>0)||[],[data?.menu,cart]);
  const categoryGroups=useMemo(()=>Object.entries((data?.menu||[]).reduce((groups,item)=>{const category=item.category||'Other';if(!groups[category])groups[category]=[];groups[category].push(item);return groups},{})),[data?.menu]);
@@ -607,6 +616,11 @@ function Customer(){
   });
  },[data?.menu]);
  useEffect(()=>{
+  if(!requestStorageKey)return;
+  try{orderRequestId.current=sessionStorage.getItem(requestStorageKey)}
+  catch(error){console.error('Could not restore the saved order request ID:',error)}
+ },[requestStorageKey]);
+ useEffect(()=>{
   try{sessionStorage.setItem('e11_customer_menu_layout',menuLayout)}
   catch(error){console.error('Could not save the selected menu layout:',error)}
  },[menuLayout]);
@@ -618,27 +632,34 @@ function Customer(){
  async function refreshSession(){
   if(!data?.session?.code||sessionRefreshInFlight.current)return;
   sessionRefreshInFlight.current=true;
+  let activePaymentRequest=null;
+  let refreshedPaymentRequest=null;
   try{
    const value=await api(`/customer/session/${data.session.code}?client_token=${encodeURIComponent(clientToken)}`);
    if(endedSessionCode.current===data.session.code)return;
    const paymentRequests=value.order_payment_requests||[];
    setClosed(false);setEligible(!!value.client_ordered);setOrderHistory(value.orders||[]);
    setMilestones(value.progress_milestones||{queuePercent:20,almostReadyPercent:80});
+   activePaymentRequest=paymentRequests.find(payment=>['PENDING','SUBMITTED','VERIFYING','CASH_PENDING'].includes(payment.status))||null;
    setOrderPayment(current=>{
    if(current){
     const refreshed=paymentRequests.find(payment=>payment.id===current.id);
+    refreshedPaymentRequest=refreshed||null;
     return refreshed?{...current,...refreshed}:current;
    }
-   return paymentRequests.find(payment=>['PENDING','SUBMITTED','VERIFYING','CASH_PENDING','RECEIVED','REJECTED'].includes(payment.status))||null;
+   refreshedPaymentRequest=activePaymentRequest||paymentRequests.find(payment=>payment.status==='REJECTED')||null;
+   return activePaymentRequest||paymentRequests.find(payment=>payment.status==='REJECTED')||null;
    });
    setData(current=>current?{...current,session:{...current.session,status:value.session.status,started_at:value.session.started_at,final_bill_requested_at:value.session.final_bill_requested_at,pending_orders:value.session.pending_orders,pending_order_payments:value.session.pending_order_payments,pending_payment_requests:value.session.pending_payment_requests,closure_source:value.session.closure_source,closure_reason:value.session.closure_reason},bill:{...current.bill,...value.session},progress_milestones:value.progress_milestones,payment_request:value.session.payment_request_id?{id:value.session.payment_request_id,method:value.session.requested_method,status:value.session.payment_request_status,reference:value.session.payment_reference,customer_reference:value.session.customer_reference}:null,order_payment_requests:paymentRequests,upi_link:value.upi_link,upi_qr:value.upi_qr,upi_enabled:value.upi_enabled,upi_configured:value.upi_configured,upi_payee_name:value.upi_payee_name,upi_qr_enabled:value.upi_qr_enabled,upi_app_enabled:value.upi_app_enabled,upi_dynamic_amount:value.upi_dynamic_amount,cash_enabled:value.cash_enabled}:current);
   }catch(error){
    if(error.message==='This customer session is closed'){
     endedSessionCode.current=data.session.code;
-    setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);
+    setCart({});setOrderPayment(null);clearOrderRequestId();setCheckoutStep('CART');setCartOpen(false);
     setClosed(true);setOrderHistory([]);
    }else setMessage(error.message);
+   return null;
   }finally{sessionRefreshInFlight.current=false}
+  return refreshedPaymentRequest;
  }
  useEffect(()=>{
   if(!data?.session?.code)return undefined;
@@ -656,7 +677,7 @@ function Customer(){
    socket=io(socketUrl,{autoConnect:false});
    socket.on('connect',()=>socket.emit('customer:subscribe',{session_code:data.session.code,client_token:clientToken},result=>{if(result?.error)setMessage(result.error)}));
    ['order:created','order:accepted','order:progress','order:status_changed','order:eta_updated','order:served'].forEach(event=>socket.on(event,refreshSession));
-   socket.on('session:ended',()=>{endedSessionCode.current=data.session.code;setCart({});setOrderPayment(null);orderRequestId.current=null;setCheckoutStep('CART');setCartOpen(false);setClosed(true);setOrderHistory([])});
+   socket.on('session:ended',()=>{endedSessionCode.current=data.session.code;setCart({});setOrderPayment(null);clearOrderRequestId();setCheckoutStep('CART');setCartOpen(false);setClosed(true);setOrderHistory([])});
    socket.connect();
   }).catch(error=>{if(active)setMessage(`Live session updates are unavailable: ${error.message}`)});
   return()=>{active=false;socket?.disconnect()};
@@ -672,10 +693,14 @@ function Customer(){
   return()=>clearTimeout(timer);
  },[orderId,trackingOrder?.id,trackingOrder?.status,navigate,token]);
  useEffect(()=>{
-  if(!['VERIFIED','RECEIVED'].includes(orderPayment?.status)||!orderPayment.order_id)return;
+  if(!['VERIFIED','RECEIVED','CREDITED','NOT_REQUIRED'].includes(orderPayment?.status)||!orderPayment.order_id)return;
   if(String(orderId)===String(orderPayment.order_id)){setOrderPayment(null);return}
-  setCart({});orderRequestId.current=null;setCartOpen(false);
-  setMessage('Payment verified. Your order has been sent to the kitchen.');
+  setCart({});clearOrderRequestId();setCartOpen(false);
+  setMessage(orderPayment.status==='CREDITED'
+   ?'Order accepted. The remaining balance was added to Customer Khata.'
+   :orderPayment.status==='NOT_REQUIRED'
+    ?'Order accepted. No payment was required.'
+    :'Payment verified. Your order has been sent to the kitchen.');
   navigate(`/customer/${token}/orders/${orderPayment.order_id}`);
  },[orderPayment?.status,orderPayment?.order_id,orderId,navigate,token]);
  useEffect(()=>{
@@ -707,7 +732,7 @@ function Customer(){
  function updateQuantity(id,quantity){
   if(paymentPending)return;
   const next={...cart},value=Math.min(50,Math.max(0,Math.trunc(Number(quantity)||0)));
-  orderRequestId.current=null;
+  clearOrderRequestId();
   if(value===0)delete next[id];else next[id]=value;
   setCart(next);
  }
@@ -724,7 +749,7 @@ function Customer(){
  function clearCart(){
   if(!itemCount||ordering||paymentPending)return;
   if(!window.confirm('Clear all items from your cart?'))return;
-  setCart({});orderRequestId.current=null;setCartError('');
+  setCart({});clearOrderRequestId();setCartError('');
  }
  function closeCart(){
   setCartOpen(false);
@@ -740,21 +765,62 @@ function Customer(){
   }
   setCouponMessage('Coupon validation is not configured for this cafe. No discount has been applied.');
  }
+ async function createOrderPayment(method,requestId){
+  const items=cartItems.map(item=>({menu_item_id:Number(item.id),quantity:cart[item.id]}));
+  const result=await api(`/customer/${token}/order-payment-requests`,{method:'POST',body:JSON.stringify({items,method,session_code:data.session.code,client_token:clientToken,client_request_id:requestId})});
+  const savedRequestId=result.client_request_id||requestId;
+  orderRequestId.current=savedRequestId;
+  if(requestStorageKey)sessionStorage.setItem(requestStorageKey,savedRequestId);
+  setPaymentMethod(result.method);setOrderPayment(result);
+  setCheckoutStep(result.method==='UPI'&&result.status==='PENDING'?'UPI':'WAITING');
+  setUpiReference('');setProofFile(null);setUpiLaunchMessage('');
+  await refreshSession();
+ }
  async function startOrderPayment(method){
   if(!cartItems.length||orderInFlight.current||paymentPending)return;
-  orderInFlight.current=true;
-  setOrdering(true);setCartError('');
+  orderInFlight.current=true;setOrdering(true);setCartError('');
   try{
-   const requestId=orderRequestId.current||crypto.randomUUID();
+   const requestId=orderRequestId.current||sessionStorage.getItem(requestStorageKey)||crypto.randomUUID();
    orderRequestId.current=requestId;
-   const items=cartItems.map(item=>({menu_item_id:Number(item.id),quantity:cart[item.id]}));
-   const result=await api(`/customer/${token}/order-payment-requests`,{method:'POST',body:JSON.stringify({items,method,session_code:data.session.code,client_token:clientToken,client_request_id:requestId})});
-   setPaymentMethod(result.method);setOrderPayment(result);
-   setCheckoutStep(result.status==='PENDING'?'UPI':'WAITING');
-   setUpiReference('');setProofFile(null);setUpiLaunchMessage('');
-   await refreshSession();
+   if(requestStorageKey)sessionStorage.setItem(requestStorageKey,requestId);
+   await createOrderPayment(method,requestId);
   }catch(error){setCartError(error.message)}
   finally{orderInFlight.current=false;setOrdering(false)}
+ }
+ async function checkOrderPaymentStatus(){
+  if(orderInFlight.current)return;
+  setCartError('');
+  try{
+   const refreshed=await refreshSession();
+   if(!refreshed&&paymentPending)setCartError('Payment status could not be refreshed. Please check again before paying.');
+  }catch(error){setCartError(error.message)}
+ }
+ async function cancelOrderPayment({switchTo}={}){
+  if(!orderPayment||orderInFlight.current)return;
+  if(!((orderPayment.method==='UPI'&&orderPayment.status==='PENDING')||(orderPayment.method==='CASH'&&orderPayment.status==='CASH_PENDING'))){
+   setCartError('This payment has already been submitted for cafe verification. Please do not pay again.');
+   return;
+  }
+  orderInFlight.current=true;setOrdering(true);setCartError('');
+  try{
+   await api(`/customer/order-payments/${orderPayment.id}/cancel`,{method:'POST',body:JSON.stringify({session_code:data.session.code,client_token:clientToken})});
+   setOrderPayment(current=>current?{...current,status:'CANCELLED'}:current);
+   clearOrderRequestId();
+   if(switchTo){
+    const requestId=crypto.randomUUID();
+    orderRequestId.current=requestId;
+    if(requestStorageKey)sessionStorage.setItem(requestStorageKey,requestId);
+    await createOrderPayment(switchTo,requestId);
+    setMessage(`${switchTo==='CASH'?'Cash':'UPI'} selected successfully.`);
+   }else{
+    setPaymentMethod('');
+    setCheckoutStep('CART');
+    setMessage('Payment attempt cancelled. You can choose a payment method.');
+   }
+  }catch(error){
+   await refreshSession();
+   setCartError(`${error.message} Current payment status was refreshed. Do not pay again unless the request is cancelled.`);
+  }finally{orderInFlight.current=false;setOrdering(false)}
  }
  async function submitOrderUpi(event){
   event.preventDefault();
@@ -808,11 +874,11 @@ function Customer(){
  function openCartCheckout(){
   setCartError('');
   if(orderPayment){
-   setCheckoutStep(orderPayment.status==='PENDING'?'UPI':orderPayment.status==='REJECTED'?'CART':'WAITING');
+   setCheckoutStep(orderPayment.method==='UPI'&&orderPayment.status==='PENDING'?'UPI':orderPayment.status==='REJECTED'?'CART':'WAITING');
    if(orderPayment.status==='REJECTED'){
     setCartError(orderPayment.rejection_reason||'The previous payment was not approved. Review the cart and choose a payment method to try again.');
     setOrderPayment(null);
-    orderRequestId.current=null;
+    clearOrderRequestId();
     setPaymentMethod('');
    }
   }else setCheckoutStep('CART');
@@ -956,12 +1022,12 @@ function Customer(){
        <section className="order-payment-methods cart-checkout-payment">
         <h3>Payment Method</h3>
         <div className="order-payment-options" role="group" aria-label="Payment method">
-         <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||paymentPending||!data.upi_configured} onClick={()=>{if(paymentMethod!=='UPI')orderRequestId.current=null;setPaymentMethod('UPI');setCartError('')}}>
+         <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||paymentPending||!data.upi_configured} onClick={()=>{setPaymentMethod('UPI');setCartError('')}}>
           <span className="order-payment-option-icon upi" aria-hidden="true">UPI</span>
           <span className="order-payment-option-copy"><b>UPI</b><small>{data.upi_configured?'Pay via UPI':'UPI is not configured by the cafe.'}</small></span>
           <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='UPI'?'✓':'›'}</span>
          </button>
-         <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||paymentPending||!data.cash_enabled} onClick={()=>{if(paymentMethod!=='CASH')orderRequestId.current=null;setPaymentMethod('CASH');setCartError('')}}>
+         <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||paymentPending||!data.cash_enabled} onClick={()=>{setPaymentMethod('CASH');setCartError('')}}>
           <span className="order-payment-option-icon cash" aria-hidden="true">₹</span>
           <span className="order-payment-option-copy"><b>Cash</b><small>{data.cash_enabled?'Pay with Cash':'Cash payment is disabled.'}</small></span>
           <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='CASH'?'✓':'›'}</span>
@@ -972,12 +1038,12 @@ function Customer(){
      </>:checkoutStep==='METHOD'?<section className="order-payment-methods">
       <div className="order-payment-amount"><small>Total payable</small><strong>{money(subtotal)}</strong><span>{itemCount} {itemCount===1?'item':'items'} in your order</span></div>
       <div className="order-payment-options" role="group" aria-label="Payment method">
-       <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||!data.upi_configured} onClick={()=>{if(paymentMethod!=='UPI')orderRequestId.current=null;setPaymentMethod('UPI');setCartError('')}}>
+       <button type="button" className={`order-payment-option${paymentMethod==='UPI'?' selected':''}`} aria-pressed={paymentMethod==='UPI'} disabled={ordering||!data.upi_configured} onClick={()=>{setPaymentMethod('UPI');setCartError('')}}>
         <span className="order-payment-option-icon upi" aria-hidden="true">UPI</span>
         <span className="order-payment-option-copy"><b>Pay with UPI</b><small>{data.upi_configured?'Fast and convenient digital payment.':'UPI is not configured by the cafe.'}</small></span>
         <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='UPI'?'✓':'›'}</span>
        </button>
-       <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||!data.cash_enabled} onClick={()=>{if(paymentMethod!=='CASH')orderRequestId.current=null;setPaymentMethod('CASH');setCartError('')}}>
+       <button type="button" className={`order-payment-option${paymentMethod==='CASH'?' selected':''}`} aria-pressed={paymentMethod==='CASH'} disabled={ordering||!data.cash_enabled} onClick={()=>{setPaymentMethod('CASH');setCartError('')}}>
         <span className="order-payment-option-icon cash" aria-hidden="true">₹</span>
         <span className="order-payment-option-copy"><b>Pay by Cash</b><small>{data.cash_enabled?'The cafe will confirm cash received.':'Cash payment is disabled.'}</small></span>
         <span className="order-payment-option-check" aria-hidden="true">{paymentMethod==='CASH'?'✓':'›'}</span>
@@ -990,6 +1056,12 @@ function Customer(){
        <div><span>AMOUNT</span><strong>{money(orderPayment.amount)}</strong></div>
       </div>
       <p className="order-payment-instruction">Pay the exact amount, then return here to enter your UTR. Cafe verification is required before your order reaches the kitchen.</p>
+      <div className="order-payment-status-actions">
+       <strong>UPI Payment Pending</strong>
+       <button type="button" disabled={ordering} onClick={checkOrderPaymentStatus}>{ordering?'Checking…':'Check Payment Status'}</button>
+       <button type="button" disabled={ordering||!data.cash_enabled} onClick={()=>cancelOrderPayment({switchTo:'CASH'})}>Switch to Cash Payment</button>
+       <button type="button" disabled={ordering} onClick={()=>cancelOrderPayment()}>Cancel Payment Attempt</button>
+      </div>
       {orderPayment.upi_qr?<div className="order-payment-qr-wrap"><img className="order-payment-qr" src={orderPayment.upi_qr} alt="Dynamic cafe UPI payment QR code"/></div>:<div className="order-payment-qr-unavailable">QR payment is unavailable. Use a UPI app if enabled by the cafe.</div>}
       {orderPayment.upi_link&&<a className="order-payment-app-link" href={orderPayment.upi_link} onClick={handleUpiAppLaunch}><span aria-hidden="true">▦</span>Open UPI App</a>}
       {upiLaunchMessage&&<p className="order-payment-launch-note" role="status">{upiLaunchMessage}</p>}
@@ -1018,9 +1090,9 @@ function Customer(){
        <span className="order-payment-status rejected">Payment not approved</span>
        <h3>{orderPayment.rejection_reason||'Please check the payment details with the cafe.'}</h3>
        <p>No order was sent to the kitchen. You can retry payment for the items in your cart.</p>
-       <button className="cart-place-button" type="button" onClick={()=>{setOrderPayment(null);orderRequestId.current=null;setPaymentMethod('');setCheckoutStep('CART');setCartError('')}}>Retry payment</button>
+       <button className="cart-place-button" type="button" onClick={()=>{setOrderPayment(null);clearOrderRequestId();setPaymentMethod('');setCheckoutStep('CART');setCartError('')}}>Retry payment</button>
       </>:<>
-       <span className="order-payment-status pending"><i aria-hidden="true"/>Awaiting cafe verification</span>
+       <span className="order-payment-status pending"><i aria-hidden="true"/>{orderPayment?.status==='CASH_PENDING'?'Cash Payment Pending':orderPayment?.status==='PENDING'?'UPI Payment Pending':'Awaiting cafe verification'}</span>
        <h3>{orderPayment?.method==='CASH'?'Cash request submitted – Awaiting Cafe Confirmation':'Payment Submitted – Awaiting Cafe Verification'}</h3>
        <p>{orderPayment?.method==='CASH'?'Please pay cash at the cafe counter. The cafe will confirm receipt before your order is sent to the kitchen.':'Your payment proof has been received for review. Your order is not in the kitchen yet. This screen updates automatically.'}</p>
        <div className="order-payment-receipt">
@@ -1028,13 +1100,19 @@ function Customer(){
         <div><span>Order reference</span><strong>{orderPayment?.order_number||`Payment #${orderPayment?.id||''}`}</strong></div>
         <div><span>Amount</span><strong>{money(orderPayment?.amount||subtotal)}</strong></div>
        </div>
+       <div className="order-payment-status-actions">
+        <button type="button" disabled={ordering} onClick={checkOrderPaymentStatus}>{ordering?'Checking…':'Check Payment Status'}</button>
+        {orderPayment?.status==='CASH_PENDING'&&<button type="button" disabled={ordering||!data.upi_configured} onClick={()=>cancelOrderPayment({switchTo:'UPI'})}>Switch to UPI Payment</button>}
+        {orderPayment?.status==='CASH_PENDING'&&<button type="button" disabled={ordering} onClick={()=>cancelOrderPayment()}>Cancel Payment Attempt</button>}
+        {['SUBMITTED','VERIFYING'].includes(orderPayment?.status)&&<p role="status">Your payment was submitted and is waiting for the cafe to verify it. Please do not pay again.</p>}
+       </div>
       </>}
      </section>}
     </div>
     <footer className={`cart-footer${checkoutStep==='CART'?' redesigned-cart-footer':''}`}>
      {checkoutStep==='CART'?<>
       <div className="cart-security-strip"><span><b aria-hidden="true">✓</b><span><strong>Secure & Safe Payment</strong><small>No extra order charges</small></span></span><i aria-hidden="true"/><span><b aria-hidden="true">◷</b><span><strong>Order updates</strong><small>Kitchen after cafe approval</small></span></span></div>
-      <button type="button" className="cart-place-button redesigned-place-button" disabled={!itemCount||ordering||(!paymentPending&&!paymentMethod)} onClick={()=>{if(paymentPending)setCheckoutStep(orderPayment.status==='PENDING'?'UPI':'WAITING');else startOrderPayment(paymentMethod)}}>{ordering?'Starting…':paymentPending?`Continue Payment • ${money(subtotal)}`:`Place Order • ${money(subtotal)}`}</button>
+      <button type="button" className="cart-place-button redesigned-place-button" disabled={!itemCount||ordering||(!paymentPending&&!paymentMethod)} onClick={()=>{if(paymentPending)setCheckoutStep(orderPayment.method==='UPI'&&orderPayment.status==='PENDING'?'UPI':'WAITING');else startOrderPayment(paymentMethod)}}>{ordering?'Starting…':paymentPending?`Continue Payment • ${money(subtotal)}`:`Place Order • ${money(subtotal)}`}</button>
      </>:checkoutStep==='METHOD'?<>
       <button type="button" className="cart-continue-button" disabled={ordering} onClick={()=>setCheckoutStep('CART')}><span aria-hidden="true">←</span> Back to Cart</button>
       <button type="button" className="cart-place-button" disabled={!paymentMethod||ordering} onClick={()=>startOrderPayment(paymentMethod)}>{ordering?'Starting…':'Continue to Pay'} <span aria-hidden="true">→</span></button>

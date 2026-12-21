@@ -65,7 +65,16 @@ try {
   await ensureIndex('staff_notifications', 'idx_staff_notifications_reminders', 'INDEX idx_staff_notifications_reminders(resolved_at,next_reminder_at,reminder_count)');
   await ensureColumn('payment_requests', 'customer_reference', 'VARCHAR(255) NULL');
   await ensureColumn('customer_sessions', 'final_bill_requested_at', 'DATETIME NULL');
+  await ensureColumn('customer_sessions', 'last_activity_at', 'DATETIME NULL');
+  await ensureColumn('customer_sessions', 'last_extended_at', 'DATETIME NULL');
+  await ensureColumn('customer_sessions', 'last_extended_by', 'INT NULL');
+  await ensureForeignKey('customer_sessions', 'fk_customer_sessions_extended_by', 'FOREIGN KEY (last_extended_by) REFERENCES users(id)');
+  await pool.query('UPDATE customer_sessions SET last_activity_at=COALESCE(last_activity_at,started_at,NOW()) WHERE last_activity_at IS NULL');
+  await pool.query('ALTER TABLE customer_sessions MODIFY COLUMN last_activity_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
+  await ensureIndex('customer_sessions', 'idx_session_activity', 'INDEX idx_session_activity(status,last_activity_at)');
+  await ensureColumn('customer_sessions', 'closed_at', 'DATETIME NULL');
   await ensureColumn('customer_sessions', 'closure_source', "ENUM('AUTO','ADMIN','SUPER_ADMIN') NULL");
+  await ensureColumn('customer_sessions', 'close_type', 'VARCHAR(32) NULL');
   await ensureColumn('customer_sessions', 'closure_reason', 'VARCHAR(255) NULL');
   await ensureColumn('customer_sessions', 'final_bill_snapshot', 'JSON NULL');
   await pool.query(
@@ -76,7 +85,7 @@ try {
   await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_status', 'INDEX idx_order_payment_requests_cafe_status(cafe_id,status,created_at)');
   await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_requested', 'INDEX idx_order_payment_requests_cafe_requested(cafe_id,requested_at,status)');
   await pool.query(
-    "ALTER TABLE order_payment_requests MODIFY COLUMN status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED') NOT NULL DEFAULT 'PENDING'"
+    "ALTER TABLE order_payment_requests MODIFY COLUMN status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED','CANCELLED','CREDITED','NOT_REQUIRED') NOT NULL DEFAULT 'PENDING'"
   );
   await pool.query(
     "UPDATE order_payment_requests SET status='CASH_PENDING' WHERE method='CASH' AND status='SUBMITTED'"
@@ -152,6 +161,7 @@ try {
   const orderColumns = [
     ['slip_no', 'INT UNSIGNED NULL'],
     ['estimated_minutes', 'SMALLINT UNSIGNED NULL'],
+    ['original_estimated_minutes', 'SMALLINT UNSIGNED NULL'],
     ['accepted_at', 'DATETIME NULL'],
     ['estimated_ready_at', 'DATETIME NULL'],
     ['timer_paused_at', 'DATETIME NULL'],
@@ -173,6 +183,9 @@ try {
     await ensureColumn('order_items', 'category_name_snapshot', 'VARCHAR(100) NULL');
     await ensureIndex('order_items', 'idx_order_items_order_menu', 'INDEX idx_order_items_order_menu(order_id,menu_item_id)');
   }
+  await pool.query('UPDATE orders SET original_estimated_minutes=estimated_minutes WHERE original_estimated_minutes IS NULL AND estimated_minutes IS NOT NULL');
+  await ensureColumn('order_status_history', 'old_estimated_minutes', 'SMALLINT UNSIGNED NULL');
+  await ensureColumn('order_status_history', 'new_estimated_minutes', 'SMALLINT UNSIGNED NULL');
   const [orders] = await pool.query('SELECT id,session_id,slip_no FROM orders ORDER BY session_id,created_at,id');
   let currentSessionId = null;
   let nextSlipNumber = 1;

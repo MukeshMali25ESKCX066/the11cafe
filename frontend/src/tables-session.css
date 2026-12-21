@@ -44,6 +44,33 @@
   font-weight: 500;
 }
 
+.session-inactivity-warning {
+  margin: 3px 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(181, 111, 21, 0.3);
+  border-radius: var(--radius-small);
+  background: #fff7e8;
+  color: #78470d;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.session-extend-button {
+  justify-self: start;
+  padding: 6px 12px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-full);
+  background: var(--white);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.session-extend-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .session-panel-tabs {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -779,9 +806,196 @@
   font-size: 11px;
 }
 
+.session-close-overlay {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(8, 28, 22, 0.62);
+}
+
+.session-close-dialog {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 520px);
+  max-height: min(90vh, 760px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid rgba(15, 92, 77, 0.14);
+  border-radius: 20px;
+  background: var(--white);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.25);
+  color: var(--text-primary);
+}
+
+.session-close-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.session-close-dialog > header small {
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.session-close-dialog > header h2 {
+  margin: 4px 0 0;
+  color: var(--primary);
+  font-size: 21px;
+}
+
+.session-close-dialog > header button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--mint);
+  color: var(--primary);
+  font-size: 24px;
+}
+
+.session-close-dialog > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.session-close-dialog dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.session-close-dialog dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--mint);
+}
+
+.session-close-dialog dt {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.session-close-dialog dd {
+  margin: 0;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 800;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.session-close-dialog dl .session-close-outstanding {
+  grid-column: 1 / -1;
+  background: #fff1ed;
+}
+
+.session-close-dialog dl .session-close-outstanding dd {
+  color: #a63c2d;
+}
+
+.session-close-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.session-close-confirm input {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.session-close-dialog > footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  padding-top: 4px;
+}
+
+.session-close-dialog > footer button {
+  min-height: 40px;
+  padding: 0 15px;
+  border: var(--border);
+  border-radius: var(--radius-full);
+  background: var(--white);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.session-close-dialog > footer .primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--white);
+}
+
+.session-close-dialog > footer button:disabled,
+.session-close-dialog > header button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.session-overview-close-button {
+  margin: 8px 0 12px;
+  min-height: 46px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
 .session-close-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.managed-table-live-meta {
+  flex-wrap: wrap;
+}
+
+.managed-table-live-meta small {
+  width: 100%;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+.managed-table-live-meta .managed-table-pending-count {
+  color: #8a4c10;
+  font-weight: 700;
+}
+
+@media (max-width: 520px) {
+  .session-close-dialog {
+    gap: 11px;
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .session-close-dialog > footer {
+    display: grid;
+    grid-template-columns: 1fr 1.5fr;
+  }
+
+  .session-close-dialog > footer button {
+    padding: 0 8px;
+    font-size: 11px;
+  }
 }
 
 .session-available-state {

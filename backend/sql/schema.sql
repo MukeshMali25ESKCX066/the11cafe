@@ -170,16 +170,38 @@ CREATE TABLE IF NOT EXISTS customer_sessions (
  session_code CHAR(36) NOT NULL UNIQUE,
  status ENUM('ACTIVE','PAYMENT_REQUESTED','CLOSED') NOT NULL DEFAULT 'ACTIVE',
  started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ last_activity_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ last_extended_at DATETIME NULL,
+ last_extended_by INT NULL,
  final_bill_requested_at DATETIME NULL,
  ended_at DATETIME NULL,
+ closed_at DATETIME NULL,
  closed_by INT NULL,
  closure_source ENUM('AUTO','ADMIN','SUPER_ADMIN') NULL,
+ close_type VARCHAR(32) NULL,
  closure_reason VARCHAR(255) NULL,
  final_bill_snapshot JSON NULL,
  FOREIGN KEY (table_id) REFERENCES cafe_tables(id),
- FOREIGN KEY (closed_by) REFERENCES users(id)
+ FOREIGN KEY (closed_by) REFERENCES users(id),
+ FOREIGN KEY (last_extended_by) REFERENCES users(id)
 );
 CREATE INDEX idx_session_table_status ON customer_sessions(table_id,status);
+CREATE INDEX idx_session_activity ON customer_sessions(status,last_activity_at);
+
+CREATE TABLE IF NOT EXISTS session_closure_audit (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ session_id BIGINT NOT NULL UNIQUE,
+ table_id INT NOT NULL,
+ cafe_id INT NOT NULL,
+ admin_id INT NOT NULL,
+ close_type VARCHAR(32) NOT NULL,
+ final_bill_snapshot JSON NOT NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY (session_id) REFERENCES customer_sessions(id),
+ FOREIGN KEY (table_id) REFERENCES cafe_tables(id),
+ FOREIGN KEY (cafe_id) REFERENCES cafes(id),
+ FOREIGN KEY (admin_id) REFERENCES users(id)
+);
 
 CREATE TABLE IF NOT EXISTS session_ordering_clients (
  id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -211,6 +233,7 @@ CREATE TABLE IF NOT EXISTS orders (
  client_request_id CHAR(36) NULL,
  status ENUM('NEW','ACCEPTED','PREPARING','READY','SERVED','CANCELLED') NOT NULL DEFAULT 'NEW',
  estimated_minutes SMALLINT UNSIGNED NULL,
+ original_estimated_minutes SMALLINT UNSIGNED NULL,
  accepted_at DATETIME NULL,
  estimated_ready_at DATETIME NULL,
  timer_paused_at DATETIME NULL,
@@ -236,6 +259,8 @@ CREATE TABLE IF NOT EXISTS order_status_history (
  changed_by INT NULL,
  actor_type ENUM('CUSTOMER','STAFF','SYSTEM') NOT NULL,
  reason VARCHAR(255) NULL,
+ old_estimated_minutes SMALLINT UNSIGNED NULL,
+ new_estimated_minutes SMALLINT UNSIGNED NULL,
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
  INDEX idx_order_status_history_order_created(order_id,created_at),
  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
@@ -264,7 +289,7 @@ CREATE TABLE IF NOT EXISTS order_payment_requests (
  client_request_id CHAR(36) NOT NULL,
  request_hash CHAR(64) NOT NULL,
  method ENUM('CASH','UPI') NOT NULL,
- status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED') NOT NULL DEFAULT 'PENDING',
+ status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED','CANCELLED','CREDITED','NOT_REQUIRED') NOT NULL DEFAULT 'PENDING',
  reference CHAR(36) NOT NULL UNIQUE,
  customer_reference VARCHAR(255) NULL,
  amount DECIMAL(10,2) NOT NULL,

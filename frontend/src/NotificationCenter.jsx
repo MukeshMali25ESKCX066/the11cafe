@@ -27,6 +27,21 @@ const soundGroups={
  SESSION_END_REQUESTED:'session'
 };
 const defaultSoundSettings={order:true,payment:true,session:true};
+const toPaise=value=>{
+ const amount=String(value??'').trim();
+ if(!/^\d+(?:\.\d{1,2})?$/.test(amount))return null;
+ const[rupees,fraction='']=amount.split('.');
+ const paise=Number(rupees)*100+Number((fraction+'00').slice(0,2));
+ return Number.isSafeInteger(paise)?paise:null;
+};
+const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+
+function NotificationItemImage({src,name}){
+ const[failed,setFailed]=useState(false);
+ return src&&!failed
+  ?<img src={src} alt="" onError={()=>setFailed(true)}/>
+  :<span aria-label={`${name} image unavailable`}>☕</span>;
+}
 
 function settingsStorageKey(userId){
  return `cafe-notification-sounds:${userId||'staff'}`;
@@ -87,6 +102,7 @@ export default function NotificationCenter({api,userId,role}){
  const[activeId,setActiveId]=useState(null);
  const[dismissedIds,setDismissedIds]=useState(()=>new Set());
  const[eta,setEta]=useState(15);
+ const[maxPrepMinutes,setMaxPrepMinutes]=useState(120);
  const[reason,setReason]=useState('');
  const[busy,setBusy]=useState(false);
  const[error,setError]=useState('');
@@ -98,7 +114,13 @@ export default function NotificationCenter({api,userId,role}){
  const[customerName,setCustomerName]=useState('');
  const[customerMobile,setCustomerMobile]=useState('');
  const[receivedAmount,setReceivedAmount]=useState('0');
+ const[cashReceivedAmount,setCashReceivedAmount]=useState('');
+ const[orderPaymentDetails,setOrderPaymentDetails]=useState(null);
+ const[addOrderRemainderToKhata,setAddOrderRemainderToKhata]=useState(false);
+ const[orderKhataConfirmed,setOrderKhataConfirmed]=useState(false);
  const[proofUrl,setProofUrl]=useState('');
+ const orderVerificationKeys=useRef(new Map());
+ const orderRequestBusy=useRef(false);
  const[soundSettings,setSoundSettings]=useState(()=>readSoundSettings(userId));
  const[soundUnlocked,setSoundUnlocked]=useState(false);
  const audioContext=useRef(null);
@@ -266,6 +288,18 @@ export default function NotificationCenter({api,userId,role}){
  const isOrderPaymentRequest=notificationType==='ORDER_PAYMENT_REQUESTED';
  const isCashOrderPayment=isOrderPaymentRequest&&(payload.method||payload.payment_method)==='CASH';
  const isAdmin=role==='ADMIN';
+ const orderRequest=orderPaymentDetails?.request||payload;
+ const orderSummary=orderPaymentDetails?.summary||{};
+ const orderTotalPaise=toPaise(orderRequest.amount??orderRequest.total);
+ const cashReceivedPaise=toPaise(cashReceivedAmount);
+ const remainingCashPaise=orderTotalPaise===null||cashReceivedPaise===null?null:orderTotalPaise-cashReceivedPaise;
+ const orderIsZeroValue=orderTotalPaise===0;
+ const noPaymentRequired=orderIsZeroValue||orderRequest.status==='NOT_REQUIRED';
+ const prepMinutesValid=Number.isInteger(eta)&&eta>=1&&eta<=maxPrepMinutes;
+ const cashAmountValid=isCashOrderPayment&&(noPaymentRequired
+  ||(orderTotalPaise!==null&&cashReceivedPaise!==null&&cashReceivedPaise>=0&&cashReceivedPaise<=orderTotalPaise
+   &&(remainingCashPaise===0||(addOrderRemainderToKhata&&Boolean(selectedKhataCustomer)&&orderKhataConfirmed))));
+ const orderStatusLabel={PENDING:'UPI pending',SUBMITTED:'Submitted',VERIFYING:'Verifying',CASH_PENDING:'Cash pending',VERIFIED:'Verified',RECEIVED:'Received',CREDITED:'Added to Khata',NOT_REQUIRED:'Not required',REJECTED:'Rejected',FAILED:'Failed',CANCELLED:'Cancelled'};
  const billTotal=Number(payload.grand_total||0);
  const paidAmount=Number(receivedAmount||0);
  const outstandingAmount=Number(payload.amount_due??Math.max(0,billTotal-Number(payload.paid_amount||0)));
@@ -332,6 +366,35 @@ export default function NotificationCenter({api,userId,role}){
   loadProof();
   return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl)};
  },[activeId,isOrderPaymentRequest,payload.proof_id]);
+
+ useEffect(()=>{
+  if(!isOrderPaymentRequest||!payload.order_payment_request_id){
+   setOrderPaymentDetails(null);
+   return undefined;
+  }
+  let active=true;
+  setOrderPaymentDetails(null);
+  setCashReceivedAmount('');
+  setEta(15);
+  setAddOrderRemainderToKhata(false);
+  setOrderKhataConfirmed(false);
+  setSelectedKhataCustomer(null);
+  setCreatingCustomer(false);
+  api(`/admin/order-payments/${payload.order_payment_request_id}`).then(result=>{
+   if(!active)return;
+   setOrderPaymentDetails(result);
+   setMaxPrepMinutes(Number(result.max_prep_minutes)||120);
+   if(result.request.customer_id)setSelectedKhataCustomer({
+    id:result.request.customer_id,
+    customer_name:result.request.customer_name,
+    mobile:result.request.customer_mobile,
+    outstanding:Number(result.request.customer_balance||0)
+   });
+  }).catch(detailsError=>{
+   if(active)setError(detailsError.message);
+  });
+  return()=>{active=false};
+ },[activeId,isOrderPaymentRequest,payload.order_payment_request_id,api]);
 
  async function unlockAudio(){
   if(soundUnlockedRef.current)return;
@@ -542,27 +605,42 @@ export default function NotificationCenter({api,userId,role}){
  }
 
  async function verifyOrderPayment(){
-  if(!selected||!payload.order_payment_request_id||!isAdmin)return;
-  const method=payload.method||payload.payment_method;
-  if(!window.confirm(method==='CASH'
-   ?`Confirm ₹${Number(payload.amount||payload.total).toFixed(2)} cash was physically received for ${payload.table_name}?`
-   :`Confirm you verified the actual UPI credit of ₹${Number(payload.amount||payload.total).toFixed(2)} for ${payload.table_name}?`))return;
-  setBusy(true);setError('');
+  if(!selected||!payload.order_payment_request_id||!isAdmin||orderRequestBusy.current)return;
+  if(!prepMinutesValid){setError(`Preparation time must be a whole number from 1 to ${maxPrepMinutes} minutes.`);return;}
+  if(isCashOrderPayment&&!cashAmountValid){setError('Cash received must exactly match the total order amount.');return;}
+  const method=orderRequest.method||orderRequest.payment_method;
+  const amount=Number(orderRequest.amount??orderRequest.total);
+  if(!window.confirm(noPaymentRequired
+   ?`Accept the zero-value order for ${orderRequest.table_name}? No payment will be recorded.`
+   :method==='CASH'
+   ?`Confirm ₹${Number(cashReceivedAmount).toFixed(2)} cash was physically received for ${orderRequest.table_name}${remainingCashPaise>0?` and add ₹${(remainingCashPaise/100).toFixed(2)} to the selected customer's Khata`:''}?`
+   :`Confirm you verified the actual UPI credit of ₹${amount.toFixed(2)} for ${orderRequest.table_name}?`))return;
+  orderRequestBusy.current=true;setBusy(true);setError('');
   try{
+   const idempotencyKey=orderVerificationKeys.current.get(String(payload.order_payment_request_id))||crypto.randomUUID();
+   orderVerificationKeys.current.set(String(payload.order_payment_request_id),idempotencyKey);
    await api(`/admin/order-payments/${payload.order_payment_request_id}/verify`,{
-    method:'POST',body:JSON.stringify({estimated_minutes:eta})
+    method:'POST',body:JSON.stringify({
+     prep_minutes:eta,
+     received_amount:isCashOrderPayment&&!noPaymentRequired?cashReceivedAmount:undefined,
+     idempotency_key:idempotencyKey,
+     add_remaining_to_khata:addOrderRemainderToKhata,
+     customer_id:addOrderRemainderToKhata?selectedKhataCustomer?.id:undefined,
+     confirmed:addOrderRemainderToKhata&&orderKhataConfirmed
+    })
    });
    finishNotification(selected);
    await refreshNotifications();
   }catch(actionError){setError(actionError.message);}
-  finally{setBusy(false);}
+  finally{orderRequestBusy.current=false;setBusy(false);}
  }
 
  async function rejectOrderPayment(){
   if(!selected||!payload.order_payment_request_id||!isAdmin)return;
+  if(!reason.trim()){setError('Enter a rejection reason before rejecting this request.');return;}
   if(!window.confirm(isCashOrderPayment
-   ?`Reject the cash order for ${payload.table_name}?`
-   :`Reject this UPI payment and order for ${payload.table_name}?`))return;
+   ?`Reject the cash order for ${orderRequest.table_name}?`
+   :`Reject this UPI payment and order for ${orderRequest.table_name}?`))return;
   setBusy(true);setError('');
   try{
    await api(`/admin/order-payments/${payload.order_payment_request_id}/reject`,{
@@ -573,6 +651,18 @@ export default function NotificationCenter({api,userId,role}){
    await refreshNotifications();
   }catch(actionError){setError(actionError.message);}
   finally{setBusy(false);}
+ }
+
+ function printOrderReceipt(){
+  if(!orderPaymentDetails){setError('Order details are still loading. Try printing again.');return;}
+  const request=orderPaymentDetails.request;
+  const received=isCashOrderPayment?cashReceivedAmount:request.amount;
+  const rows=request.items.map(item=>`<tr><td>${escapeHtml(item.item_name)}</td><td>${Number(item.quantity)}</td><td>${money(item.unit_price)}</td><td>${money(item.line_total)}</td></tr>`).join('');
+  const receipt=window.open('','_blank','width=440,height=720');
+  if(!receipt){setError('The receipt could not open. Allow pop-ups for this site and try again.');return;}
+  const verifiedReceived=isCashOrderPayment?received:['VERIFIED','RECEIVED'].includes(request.status)?request.amount:0;
+  receipt.document.write(`<!doctype html><html><head><title>Payment Receipt ${escapeHtml(request.order_number)}</title><style>body{font:14px Arial,sans-serif;color:#173c31;padding:24px}h1,h2,p{text-align:center;margin:5px 0}table{width:100%;border-collapse:collapse;margin:18px 0}th,td{padding:7px 3px;border-bottom:1px solid #dce8df;text-align:left}th:nth-child(n+2),td:nth-child(n+2){text-align:right}.total{font-weight:bold;font-size:17px}.meta{margin-top:16px;line-height:1.6}</style></head><body><h1>THE ELEVEN 11 CAFE</h1><p>Payment Receipt · ${escapeHtml(request.method)} · ${escapeHtml(orderStatusLabel[request.status]||request.status)}</p><div class="meta">Table: ${escapeHtml(request.table_name)}<br>Session: ${escapeHtml(request.session_id)} (${escapeHtml(request.session_code)})<br>Order: ${escapeHtml(request.order_number)}<br>Time: ${escapeHtml(new Date(request.created_at).toLocaleString('en-IN'))}<br>Admin ID: ${escapeHtml(userId)}</div><table><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table><p class="total">Order Total: ${money(request.amount)}</p><p>Received: ${money(verifiedReceived)}</p><p>Outstanding: ${money(Math.max(0,Number(request.amount)-Number(verifiedReceived||0)))}</p><p>Thank you!</p><script>window.onload=()=>window.print()</script></body></html>`);
+  receipt.document.close();
  }
 
  async function addDueToKhata(){
@@ -613,7 +703,9 @@ export default function NotificationCenter({api,userId,role}){
     method:'POST',
     body:JSON.stringify({customer_name:customerName,mobile:customerMobile})
    });
-   setSelectedKhataCustomer(result.customer);
+   const lookup=await api(`/customers?filter=ALL&search=${encodeURIComponent(result.customer.mobile)}`);
+   const found=(lookup.customers||[]).find(customer=>Number(customer.id)===Number(result.customer.id));
+   setSelectedKhataCustomer(found||{...result.customer,outstanding:0});
    setCustomerName('');setCustomerMobile('');setCreatingCustomer(false);
    setKhataSearch(`${result.customer.customer_name} · ${result.customer.mobile}`);
   }catch(createError){setError(createError.message);}
@@ -712,7 +804,7 @@ export default function NotificationCenter({api,userId,role}){
    </div>}
   </div>
   {modalOpen&&selected&&<div className={`notification-overlay${shouldPersist(selected)?' persistent':''}`} role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)closePopup();}}>
-   <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}${isCashOrderPayment?' cash-order-alert':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
+   <section className={`notification-dialog${isOrderPaymentRequest||isPaymentRequest?' payment-alert':''}${isCashOrderPayment?' cash-order-alert':''}${isOrderPaymentRequest?' order-payment-dialog':''}`} role="dialog" aria-modal="true" aria-labelledby="notification-title">
     <header className="notification-dialog-header">
      <div><span className="notification-eyebrow">{typeLabel[notificationType]||'Cafe notification'} · {pendingCount} pending</span><small>{new Date(selected.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}{selected.reminder_count>0?` · Reminder ${selected.reminder_count}/3`:''}</small></div>
      <button type="button" onClick={closePopup} aria-label={shouldPersist(selected)?'Hide alert; action remains pending':'Close notification'}>×</button>
@@ -793,24 +885,106 @@ export default function NotificationCenter({api,userId,role}){
        {busy?'Please wait…':`Confirm ${money(dueAmount)} Due in Khata`}
       </button>
      </div>}
-    </div>:isOrderPaymentRequest?<div className="notification-details">
-     <h2>{isCashOrderPayment?'Cash Order Held':'UPI Payment Verification · Order Held'}</h2>
-     {payload.order_number&&<p className="notification-payment-method">Order number: <strong>{payload.order_number}</strong></p>}
-     {(payload.items||[]).map((item,index)=><div className="notification-item" key={`${item.item_name}-${index}`}>
-      <span><strong>{item.item_name}</strong><small>{item.quantity} × {money(item.unit_price)}</small></span><b>{money(item.line_total)}</b>
-     </div>)}
-     <div className="notification-total"><span>Amount to verify</span><strong>{money(payload.amount??payload.total)}</strong></div>
-     <p className="notification-payment-method">Payment method: <strong>{payload.method||payload.payment_method}</strong></p>
-     <p className="notification-payment-method">Payment status: <strong>{payload.status||'Pending'}</strong></p>
-     {payload.customer_reference&&<p className="notification-payment-method">UPI transaction ID / UTR: <strong>{payload.customer_reference}</strong></p>}
-     {proofUrl?<a className="notification-proof-link" href={proofUrl} target="_blank" rel="noreferrer"><img src={proofUrl} alt="Customer payment proof"/><span>Open uploaded payment proof</span></a>:payload.proof_id?<p className="notification-payment-method">Loading uploaded payment proof…</p>:null}
-     <p className="notification-payment-warning">Customer-provided UTR and screenshot are only evidence. Verify the actual credit in the bank/UPI account before approval. The kitchen order is created only after you approve.</p>
-     <label className="notification-eta">Preparation time
-      <select value={eta} onChange={event=>setEta(Number(event.target.value))}>
-       {[5,10,15,20,25,30,45,60].map(minutes=><option key={minutes} value={minutes}>{minutes} minutes</option>)}
-      </select>
-     </label>
-     <label className="notification-reason">Rejection reason <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Optional reason for customer"/></label>
+    </div>:isOrderPaymentRequest?<div className={`notification-details notification-order-details${isCashOrderPayment?' cash-order-details':''}`}>
+     <div className="notification-order-main">
+      <section className="notification-order-card">
+       <h2>Order Details</h2>
+       <div className="notification-order-meta">
+        <div><span>Table</span><strong>{orderRequest.table_name||'—'}</strong></div>
+        <div><span>Session ID</span><strong>{orderRequest.session_id||payload.session_id||'—'}</strong></div>
+        <div><span>Order number</span><strong>{orderRequest.order_number||'—'}</strong></div>
+        <div><span>Created</span><strong>{orderRequest.created_at?new Date(orderRequest.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'—'}</strong></div>
+        <div><span>Customer</span><strong>{orderRequest.customer_name||'Walk-in customer'}</strong></div>
+        <div><span>Mobile</span><strong>{orderRequest.customer_mobile||'Not available'}</strong></div>
+       </div>
+       <div className="notification-order-items">
+        {(orderRequest.items||[]).map((item,index)=><div className="notification-order-item" key={`${item.item_name}-${index}`}>
+         <div className="notification-order-image"><NotificationItemImage src={item.image_url} name={item.item_name}/></div>
+         <div className="notification-order-item-copy"><strong>{item.item_name}</strong><small>{item.quantity} × {money(item.unit_price)}</small></div>
+         <b>{money(item.line_total)}</b>
+        </div>)}
+       </div>
+       <div className="notification-total"><span>Total Order Amount</span><strong>{money(orderRequest.amount??orderRequest.total)}</strong></div>
+       <p className="notification-payment-method">Payment method: <strong>{orderRequest.method||orderRequest.payment_method||'—'}</strong></p>
+       <p className="notification-payment-method">Payment status: <strong>{orderStatusLabel[orderRequest.status||payload.status]||orderRequest.status||payload.status||'Pending'}</strong></p>
+      </section>
+      <section className="notification-order-card notification-preparation-card">
+       <h2>Preparation Time (minutes)</h2>
+       <label className="notification-eta">
+        <span>Enter whole minutes · 1–{maxPrepMinutes}</span>
+        <input type="number" inputMode="numeric" min="1" max={maxPrepMinutes} step="1" value={eta} onChange={event=>setEta(Number(event.target.value))}/>
+       </label>
+       <div className="notification-prep-chips">{[5,10,15,20,25,30,45,60].filter(minutes=>minutes<=maxPrepMinutes).map(minutes=><button type="button" key={minutes} className={eta===minutes?'selected':''} onClick={()=>setEta(minutes)}>{minutes}</button>)}</div>
+       <p className="notification-prep-preview">{prepMinutesValid?`${eta} minutes preparation time`:'Enter a valid preparation time.'}</p>
+       {isCashOrderPayment&&<label className="notification-reason">Rejection reason
+        <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Required when rejecting"/>
+       </label>}
+      </section>
+     </div>
+     <aside className="notification-order-side">
+      {isCashOrderPayment&&<section className="notification-order-card notification-cash-calculator">
+       <h2>Cash Actually Received (₹)</h2>
+       <p>Please confirm the cash payment received from the customer.</p>
+       {noPaymentRequired?<p className="notification-payment-method">Zero-value order · payment status will remain NOT_REQUIRED.</p>:<>
+        <input aria-label="Cash actually received in rupees" type="number" inputMode="decimal" min="0" max={orderRequest.amount||0} step="0.01" value={cashReceivedAmount} onChange={event=>{setCashReceivedAmount(event.target.value);setAddOrderRemainderToKhata(false);setOrderKhataConfirmed(false);setKhataOpen(false)}}/>
+        <div><span>Total order amount</span><strong>{money(orderRequest.amount??orderRequest.total)}</strong></div>
+        <div><span>Cash received</span><strong>{cashReceivedPaise===null?'—':money(cashReceivedPaise/100)}</strong></div>
+        <div><span>Remaining due</span><strong>{remainingCashPaise===null?'—':money(remainingCashPaise/100)}</strong></div>
+        {cashReceivedPaise!==null&&orderTotalPaise!==null&&cashReceivedPaise>orderTotalPaise&&<p className="notification-error">Overpayment is not allowed.</p>}
+        {remainingCashPaise!==null&&remainingCashPaise>0&&<label className="notification-order-khata-toggle">
+         <input type="checkbox" checked={addOrderRemainderToKhata} onChange={event=>{setAddOrderRemainderToKhata(event.target.checked);setOrderKhataConfirmed(false);setKhataOpen(event.target.checked)}}/>
+         <span>Add remaining {money(remainingCashPaise/100)} to Customer Khata</span>
+        </label>}
+        {addOrderRemainderToKhata&&remainingCashPaise>0&&<div className="notification-order-khata">
+         <h3>Customer Khata</h3>
+         {selectedKhataCustomer?<div className="notification-khata-selected">
+          <strong>{selectedKhataCustomer.customer_name}</strong> · {selectedKhataCustomer.mobile}
+          <small>Current Khata balance: {money(selectedKhataCustomer.outstanding||0)} · Proposed credit: {money(remainingCashPaise/100)}</small>
+          <button type="button" onClick={()=>{setSelectedKhataCustomer(null);setKhataSearch('');setOrderKhataConfirmed(false)}}>Choose another customer</button>
+         </div>:!creatingCustomer?<>
+          <label>Find customer by mobile or name
+           <input value={khataSearch} onChange={event=>{setKhataSearch(event.target.value);setSelectedKhataCustomer(null)}} placeholder="Search customer"/>
+          </label>
+          <div className="notification-khata-list">
+           {khataCustomers.map(customer=><button type="button" key={customer.id} onClick={()=>{setSelectedKhataCustomer(customer);setKhataSearch(`${customer.customer_name} · ${customer.mobile}`);setOrderKhataConfirmed(false)}}>
+            <span><b>{customer.customer_name}</b><small>{customer.mobile}</small></span><strong>{money(customer.outstanding)}</strong>
+           </button>)}
+           {!khataCustomers.length&&<small>No customer found.</small>}
+          </div>
+          <button className="notification-khata-create-toggle" type="button" onClick={()=>setCreatingCustomer(true)}>＋ Create customer with name and mobile</button>
+         </>:<form className="notification-khata-create" onSubmit={createKhataCustomer}>
+          <label>Customer name *<input required maxLength={150} value={customerName} onChange={event=>setCustomerName(event.target.value)}/></label>
+          <label>Mobile number *<input required inputMode="tel" maxLength={20} value={customerMobile} onChange={event=>setCustomerMobile(event.target.value)}/></label>
+          <div><button type="button" onClick={()=>setCreatingCustomer(false)}>Back</button><button type="submit" disabled={busy}>{busy?'Saving…':'Save customer'}</button></div>
+         </form>}
+         {selectedKhataCustomer&&<label className="notification-order-khata-confirm">
+          <input type="checkbox" checked={orderKhataConfirmed} onChange={event=>setOrderKhataConfirmed(event.target.checked)}/>
+          <span>I confirm {money(remainingCashPaise/100)} will be added to this customer's Khata, separately from cash received.</span>
+         </label>}
+        </div>}
+       </>}
+      </section>}
+      {!isCashOrderPayment&&<>
+       <section className="notification-order-card">
+        <h2>UPI Payment Verification</h2>
+        {orderRequest.customer_reference&&<p className="notification-payment-method">Customer UPI reference: <strong>{orderRequest.customer_reference}</strong></p>}
+        {proofUrl?<a className="notification-proof-link" href={proofUrl} target="_blank" rel="noreferrer"><img src={proofUrl} alt="Customer payment proof"/><span>Open uploaded payment proof</span></a>:payload.proof_id?<p className="notification-payment-method">Loading uploaded payment proof…</p>:null}
+        <p className="notification-payment-warning">Customer-provided UTR and screenshot are evidence only. Verify the actual credit in the bank/UPI account before approval. The kitchen order is created only after you approve.</p>
+       </section>
+       <label className="notification-reason">Rejection reason
+        <input value={reason} maxLength={255} onChange={event=>setReason(event.target.value)} placeholder="Required when rejecting"/>
+       </label>
+      </>}
+      <section className="notification-order-card notification-payment-summary">
+       <h2>Payment Summary</h2>
+       <div><span>Cash Received</span><strong>{money(orderSummary.cash_received)}</strong></div>
+       <div><span>UPI Verified</span><strong>{money(orderSummary.upi_verified)}</strong></div>
+       <div><span>Pending Payment</span><strong>{money(orderSummary.pending_payment)}</strong></div>
+       <div><span>Outstanding</span><strong>{money(orderSummary.outstanding)}</strong></div>
+      </section>
+      <button className="notification-print-receipt" type="button" disabled={!orderPaymentDetails} onClick={printOrderReceipt}>Print Receipt</button>
+     </aside>
+     {!orderPaymentDetails&&<p className="notification-payment-warning" role="status">Loading current order and payment summary…</p>}
      {!isAdmin&&<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>}
     </div>:<div className="notification-details notification-session-details">
      <h2>Session Management</h2>
@@ -838,8 +1012,8 @@ export default function NotificationCenter({api,userId,role}){
       </button>}
       {!isPaymentRequest&&<button className="notification-open-bill" type="button" onClick={openBilling}>Open Bill & Verify</button>}
      </>:isOrderPaymentRequest&&!selected.resolved_at&&isAdmin?<>
-      <button className="notification-reject" type="button" disabled={busy} onClick={rejectOrderPayment}>{busy?'Please wait…':isCashOrderPayment?'Reject Order':'Reject Payment & Order'}</button>
-      <button className="notification-accept" type="button" disabled={busy} onClick={verifyOrderPayment}>{busy?'Please wait…':isCashOrderPayment?'Cash Received & Accept Order':'Verify Payment & Accept Order'}</button>
+      <button className="notification-reject" type="button" disabled={busy||!reason.trim()} onClick={rejectOrderPayment}>{busy?'Please wait…':isCashOrderPayment?'Reject Order':'Reject Payment & Order'}</button>
+      <button className="notification-accept" type="button" disabled={busy||!orderPaymentDetails||!prepMinutesValid||(isCashOrderPayment&&!cashAmountValid)} onClick={verifyOrderPayment}>{busy?'Please wait…':noPaymentRequired?'Accept Order · No Payment Required':isCashOrderPayment?'Cash Received & Accept Order':'Verify Payment & Accept Order'}</button>
       </>:isOrderPaymentRequest?<p className="notification-payment-warning">Only a cafe admin can approve or reject this payment.</p>:<>
       <button className="notification-accept" type="button" disabled={busy||!settlementAllowed} onClick={closeSession}>{busy?'Please wait…':'End Table Session'}</button>
      </>}
