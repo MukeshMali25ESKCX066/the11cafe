@@ -10,6 +10,7 @@
 
   width: 100%;
   height: var(--navbar-height);
+  padding-top: env(safe-area-inset-top);
 
   z-index: 1000;
 

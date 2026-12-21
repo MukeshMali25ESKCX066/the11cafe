@@ -144,6 +144,8 @@ const imageUpload=multer({storage:multer.diskStorage({
 }});
 const paymentProofDirectory=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../private/payment-proofs');
 fs.mkdirSync(paymentProofDirectory,{recursive:true});
+const menuImportTempDirectory=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../private/menu-import-temp');
+fs.mkdirSync(menuImportTempDirectory,{recursive:true});
 const paymentProofUpload=multer({storage:multer.diskStorage({
  destination:paymentProofDirectory,
  filename:(_req,file,callback)=>callback(null,`${crypto.randomUUID()}${imageExtensions[file.mimetype]}`)
@@ -164,16 +166,24 @@ function parsePaymentProof(req,res,next){
  });
 }
 const menuImportImageUpload=multer({
- storage:multer.memoryStorage(),
+ storage:multer.diskStorage({
+  destination:menuImportTempDirectory,
+  filename:(_req,file,callback)=>callback(null,`${crypto.randomUUID()}${imageExtensions[file.mimetype]}`)
+ }),
  limits:{fileSize:5*1024*1024,files:100,fields:2,fieldSize:1024*1024},
  fileFilter:(_req,file,callback)=>{
   if(!imageExtensions[file.mimetype])return callback(new Error('Menu photos must be JPG, PNG or WebP images'));
   callback(null,true);
  }
 });
+async function cleanupMenuImportTempFiles(files){
+ await Promise.all((files||[]).filter(file=>file.path).map(file=>fs.promises.unlink(file.path).catch(error=>{
+  if(error.code!=='ENOENT')console.error('Menu import temporary file cleanup failed:',error);
+ })));
+}
 function parseMenuImportImages(req,res,next){
  menuImportImageUpload.array('images',100)(req,res,error=>{
-  if(error)return res.status(400).json({error:error.message||'Menu photos could not be uploaded'});
+  if(error)return cleanupMenuImportTempFiles(req.files).finally(()=>res.status(400).json({error:error.message||'Menu photos could not be uploaded'}));
   next();
  });
 }
@@ -987,7 +997,12 @@ app.get('/health',(_req,res)=>{
  res.status(200).json({ok:true,brand:'The Elevene 11 Cafe'});
 });
 
-app.get('/api/health',async(_,res)=>{
+app.get('/api/health',(_req,res)=>{
+ res.set('Cache-Control','no-store');
+ res.status(200).json({ok:true,brand:'The Elevene 11 Cafe'});
+});
+
+app.get('/api/health/ready',async(_,res)=>{
  try{
   await pool.query('SELECT id FROM users LIMIT 1');
   res.json({ok:true,brand:'The Elevene 11 Cafe',database:'connected'});
@@ -3588,10 +3603,16 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
  let rows;
  try{
   rows=normalizeMenuImportRows(JSON.parse(String(req.body.rows||'')),req.files?.length||0);
-  if(req.files.some(file=>!hasValidImageSignature(file.buffer,file.mimetype))){
-   return res.status(400).json({error:'A menu photo is not a valid JPG, PNG or WebP image'});
+  for(const file of req.files){
+   const contents=await fs.promises.readFile(file.path);
+   if(!hasValidImageSignature(contents,file.mimetype)){
+    const error=new Error('A menu photo is not a valid JPG, PNG or WebP image');
+    error.statusCode=400;
+    throw error;
+   }
   }
  }catch(error){
+  await cleanupMenuImportTempFiles(req.files);
   return res.status(400).json({error:error.message||'Menu import data is invalid'});
  }
 
@@ -3603,8 +3624,9 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
   const imagePaths=[];
   for(const file of req.files){
    const filename=`${crypto.randomUUID()}${imageExtensionForMime(file.mimetype)}`;
-   await fs.promises.writeFile(path.join(uploadDirectory,filename),file.buffer,{flag:'wx'});
-   savedFiles.push(path.join(uploadDirectory,filename));
+   const destination=path.join(uploadDirectory,filename);
+   await fs.promises.rename(file.path,destination);
+   savedFiles.push(destination);
    imagePaths.push(`/uploads/${filename}`);
   }
 
@@ -3706,6 +3728,7 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
   res.status(500).json({error:'Menu import could not be completed'});
  }finally{
   if(conn)conn.release();
+  await cleanupMenuImportTempFiles(req.files);
  }
 });
 
@@ -4284,6 +4307,16 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
   console.error('Daily order report failed:',error);
   res.status(500).json({error:'Could not load daily order details'});
  }
+});
+
+process.on('unhandledRejection',reason=>{
+ console.error('Unhandled promise rejection; the server will remain available:',reason);
+});
+process.on('uncaughtException',error=>{
+ console.error('Fatal uncaught exception; shutting down for a clean restart:',error);
+ httpServer.close(()=>process.exit(1));
+ const shutdownTimer=setTimeout(()=>process.exit(1),10000);
+ shutdownTimer.unref();
 });
 
 const port=Number(process.env.PORT||10000);

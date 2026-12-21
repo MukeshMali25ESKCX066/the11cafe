@@ -231,6 +231,9 @@ try {
      WHERE s.status='PAYMENT_REQUESTED' AND p.id IS NULL`
   );
   console.log(`Migration complete: ${statements.length} statements ran.`);
+} catch (error) {
+  console.error('Migration failed; the database schema may be incomplete:', error);
+  process.exitCode = 1;
 } finally {
   await pool.end();
 }

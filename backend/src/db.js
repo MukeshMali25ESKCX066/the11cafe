@@ -48,7 +48,10 @@ if (useSsl) {
   } else {
     console.warn('DB_SSL is enabled without DB_SSL_CA or DB_SSL_CA_PATH; using the host trust store.');
   }
-  sslConfig = { ...(ca ? { ca } : {}), rejectUnauthorized: true };
+  sslConfig = {
+    ...(ca ? { ca } : {}),
+    rejectUnauthorized: String(process.env.DB_SSL_REJECT_UNAUTHORIZED || 'true').toLowerCase() !== 'false'
+  };
 }
 
 export const pool = mysql.createPool({
@@ -56,5 +59,9 @@ export const pool = mysql.createPool({
   ...(useSsl ? {ssl: sslConfig} : {}),
   waitForConnections: true,
   connectionLimit: 10,
+  maxIdle: 10,
+  idleTimeout: 60000,
+  queueLimit: 50,
+  connectTimeout: 10000,
   decimalNumbers: true
 });

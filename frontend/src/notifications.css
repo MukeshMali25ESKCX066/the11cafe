@@ -115,3 +115,22 @@
 .notification-order-khata .notification-khata-selected small{color:#71847a;font-size:9px}
 .notification-order-khata .notification-khata-selected button{justify-self:start;padding:4px 0;background:transparent;color:#08794f;font-size:9px;font-weight:800}
 .notification-order-khata-confirm{display:flex!important;align-items:flex-start;gap:8px;padding:8px;border-radius:8px;background:#e8f5ec;color:#245640;font-size:9px;line-height:1.45}
+
+@media(max-width:600px){
+ .notification-anchor{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right))}
+ .notification-menu{right:0;width:min(24rem,calc(100vw - 16px));max-height:min(70dvh,38rem)}
+ .notification-overlay{display:block;height:100vh;height:100dvh;overflow-y:auto;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);overscroll-behavior:contain}
+ .notification-dialog{width:100%;max-height:none;min-height:100vh;min-height:100dvh;padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));border-radius:0}
+ .notification-dialog.order-payment-dialog{display:flex;flex-direction:column;width:100%;height:100vh;height:100dvh;min-height:0;overflow:hidden;padding:0}
+ .notification-dialog.order-payment-dialog>.notification-dialog-header,
+ .notification-dialog.order-payment-dialog>h1,
+ .notification-dialog.order-payment-dialog>.notification-table-label,
+ .notification-dialog.order-payment-dialog>.notification-error,
+ .notification-dialog.order-payment-dialog>.notification-resolved{flex:0 0 auto;padding-right:max(12px,env(safe-area-inset-right));padding-left:max(12px,env(safe-area-inset-left))}
+ .notification-dialog.order-payment-dialog>.notification-dialog-header{padding-top:max(12px,env(safe-area-inset-top))}
+ .notification-dialog.order-payment-dialog>.notification-order-details{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;padding:8px 12px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+ .notification-dialog.order-payment-dialog>.notification-actions{position:sticky;z-index:3;bottom:0;flex:0 0 auto;grid-template-columns:repeat(2,minmax(0,1fr));margin:0;padding:10px max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));border-top:1px solid #e3ece6;background:#fff}
+ .notification-dialog.order-payment-dialog>.notification-actions button{min-width:0;min-height:44px;padding:9px;font-size:13px;line-height:1.25;white-space:normal}
+ .notification-dialog input:not([type=checkbox]):not([type=radio]),.notification-dialog select,.notification-dialog textarea{min-height:44px;font-size:16px!important}
+ .notification-prep-chips button,.notification-khata-list button,.notification-dialog-header>button{min-width:44px;min-height:44px}
+}
