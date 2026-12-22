@@ -50,6 +50,45 @@ try {
     );
     if (!Number(index.count)) await pool.query(`ALTER TABLE \`${table}\` ADD ${definition}`);
   };
+  await ensureColumn('survey_settings', 'after_order_acceptance', 'TINYINT(1) NOT NULL DEFAULT 1');
+  await ensureColumn('survey_settings', 'homepage_feedback_type', "ENUM('GOOGLE_REVIEW','SURVEY') NOT NULL DEFAULT 'GOOGLE_REVIEW'");
+  await ensureColumn('survey_settings', 'homepage_survey_id', 'BIGINT NULL');
+  await ensureColumn('survey_settings', 'homepage_published_at', 'DATETIME NULL');
+  await ensureColumn('survey_settings', 'homepage_published_by', 'INT NULL');
+  await ensureIndex('survey_settings', 'idx_survey_settings_homepage_survey', 'INDEX idx_survey_settings_homepage_survey(homepage_survey_id)');
+  await ensureForeignKey(
+    'survey_settings',
+    'fk_survey_settings_homepage_survey',
+    'FOREIGN KEY (homepage_survey_id) REFERENCES surveys(id) ON DELETE SET NULL'
+  );
+  await ensureForeignKey(
+    'survey_settings',
+    'fk_survey_settings_homepage_publisher',
+    'FOREIGN KEY (homepage_published_by) REFERENCES users(id) ON DELETE SET NULL'
+  );
+  await ensureColumn('customer_order_experiences', 'feedback_config', 'JSON NULL');
+  await ensureColumn('survey_responses', 'trigger_type', 'VARCHAR(40) NULL');
+  await ensureColumn('google_review_clicks', 'order_id', 'BIGINT NULL');
+  await ensureIndex('google_review_clicks', 'uq_google_review_click_order', 'UNIQUE KEY uq_google_review_click_order(order_id)');
+  await ensureForeignKey(
+    'google_review_clicks',
+    'fk_google_review_clicks_order',
+    'FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE SET NULL'
+  );
+  const [[sessionResponseIndex]] = await pool.query(
+    'SELECT COUNT(*) AS count FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',
+    ['survey_responses', 'uq_survey_response_session']
+  );
+  if (Number(sessionResponseIndex.count)) {
+    await pool.query('ALTER TABLE survey_responses DROP INDEX uq_survey_response_session');
+  }
+  await ensureIndex('survey_responses', 'uq_survey_response_order', 'UNIQUE KEY uq_survey_response_order(survey_id,order_id)');
+  await pool.query(
+    `INSERT IGNORE INTO survey_response_session_submissions(survey_id,session_id,response_id)
+     SELECT survey_id,session_id,MIN(id) FROM survey_responses
+     WHERE session_id IS NOT NULL AND (trigger_type IS NULL OR trigger_type<>'AFTER_ORDER_ACCEPTANCE')
+     GROUP BY survey_id,session_id`
+  );
   await ensureColumn('user_login_activity', 'failure_reason', 'VARCHAR(64) NULL');
   await pool.query(
     "ALTER TABLE staff_notifications MODIFY COLUMN notification_type ENUM('NEW_ORDER','BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED','ORDER_PAYMENT_REQUESTED','SESSION_END_REQUESTED','LOGIN_SECURITY_ALERT') NOT NULL"
@@ -65,27 +104,52 @@ try {
   await ensureIndex('staff_notifications', 'idx_staff_notifications_reminders', 'INDEX idx_staff_notifications_reminders(resolved_at,next_reminder_at,reminder_count)');
   await ensureColumn('payment_requests', 'customer_reference', 'VARCHAR(255) NULL');
   await ensureColumn('customer_sessions', 'final_bill_requested_at', 'DATETIME NULL');
-  await ensureColumn('customer_sessions', 'last_activity_at', 'DATETIME NULL');
-  await ensureColumn('customer_sessions', 'last_extended_at', 'DATETIME NULL');
-  await ensureColumn('customer_sessions', 'last_extended_by', 'INT NULL');
-  await ensureForeignKey('customer_sessions', 'fk_customer_sessions_extended_by', 'FOREIGN KEY (last_extended_by) REFERENCES users(id)');
-  await pool.query('UPDATE customer_sessions SET last_activity_at=COALESCE(last_activity_at,started_at,NOW()) WHERE last_activity_at IS NULL');
-  await pool.query('ALTER TABLE customer_sessions MODIFY COLUMN last_activity_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
-  await ensureIndex('customer_sessions', 'idx_session_activity', 'INDEX idx_session_activity(status,last_activity_at)');
-  await ensureColumn('customer_sessions', 'closed_at', 'DATETIME NULL');
   await ensureColumn('customer_sessions', 'closure_source', "ENUM('AUTO','ADMIN','SUPER_ADMIN') NULL");
-  await ensureColumn('customer_sessions', 'close_type', 'VARCHAR(32) NULL');
   await ensureColumn('customer_sessions', 'closure_reason', 'VARCHAR(255) NULL');
+  await ensureColumn('customer_sessions', 'close_type', "ENUM('ADMIN_MANUAL','SUPER_ADMIN_FORCE','ZERO_AMOUNT') NULL");
   await ensureColumn('customer_sessions', 'final_bill_snapshot', 'JSON NULL');
   await pool.query(
     "UPDATE customer_sessions SET final_bill_requested_at=started_at WHERE status='PAYMENT_REQUESTED' AND final_bill_requested_at IS NULL"
   );
   await ensureColumn('order_payment_requests', 'order_number', 'VARCHAR(40) NULL');
+  await ensureColumn('order_payment_requests', 'checkout_id', 'CHAR(36) NULL');
+  await ensureColumn('order_payment_requests', 'cancelled_at', 'DATETIME NULL');
+  await ensureColumn('order_payment_requests', 'late_payment_at', 'DATETIME NULL');
+  await ensureColumn('order_payment_requests', 'billing_snapshot', 'JSON NULL');
+  await ensureColumn('order_payment_requests', 'table_id', 'INT NULL');
+  await pool.query(
+    `UPDATE order_payment_requests opr
+     JOIN customer_sessions s ON s.id=opr.session_id
+     SET opr.table_id=s.table_id WHERE opr.table_id IS NULL`
+  );
+  await pool.query('ALTER TABLE order_payment_requests MODIFY COLUMN table_id INT NOT NULL');
+  await pool.query('ALTER TABLE order_payment_requests MODIFY COLUMN session_id BIGINT NULL');
+  await ensureForeignKey(
+    'order_payment_requests',
+    'fk_order_payment_requests_table',
+    'FOREIGN KEY (table_id) REFERENCES cafe_tables(id)'
+  );
+  await ensureIndex(
+    'order_payment_requests',
+    'idx_order_payment_requests_table_client',
+    'INDEX idx_order_payment_requests_table_client(table_id,client_token,created_at)'
+  );
+  await ensureIndex('order_payment_requests', 'uq_order_payment_requests_checkout_active', 'UNIQUE KEY uq_order_payment_requests_checkout_active(checkout_id)');
   await ensureIndex('order_payment_requests', 'uq_order_payment_requests_order_number', 'UNIQUE KEY uq_order_payment_requests_order_number(order_number)');
   await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_status', 'INDEX idx_order_payment_requests_cafe_status(cafe_id,status,created_at)');
   await ensureIndex('order_payment_requests', 'idx_order_payment_requests_cafe_requested', 'INDEX idx_order_payment_requests_cafe_requested(cafe_id,requested_at,status)');
   await pool.query(
-    "ALTER TABLE order_payment_requests MODIFY COLUMN status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','VERIFIED','RECEIVED','REJECTED','FAILED','CANCELLED','CREDITED','NOT_REQUIRED') NOT NULL DEFAULT 'PENDING'"
+    "ALTER TABLE order_payment_requests MODIFY COLUMN method ENUM('CASH','UPI','KHATA') NOT NULL"
+  );
+  await pool.query(
+    "ALTER TABLE order_payment_requests MODIFY COLUMN status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','VERIFIED','RECEIVED','KHATA_APPROVED','REJECTED','FAILED','CANCELLED','LATE_PAYMENT_REVIEW','EXPIRED','NO_PAYMENT_REQUIRED') NOT NULL DEFAULT 'PENDING'"
+  );
+  await pool.query('ALTER TABLE order_payment_method_history MODIFY COLUMN session_id BIGINT NULL');
+  await pool.query(
+    "ALTER TABLE order_payment_method_history MODIFY COLUMN previous_method ENUM('CASH','UPI','KHATA') NOT NULL, MODIFY COLUMN next_method ENUM('CASH','UPI','KHATA') NOT NULL, MODIFY COLUMN previous_status ENUM('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','VERIFIED','RECEIVED','KHATA_APPROVED','REJECTED','FAILED','CANCELLED','LATE_PAYMENT_REVIEW','EXPIRED') NOT NULL"
+  );
+  await pool.query(
+    "UPDATE order_payment_requests SET status='NO_PAYMENT_REQUIRED' WHERE amount<=0 AND order_id IS NOT NULL AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')"
   );
   await pool.query(
     "UPDATE order_payment_requests SET status='CASH_PENDING' WHERE method='CASH' AND status='SUBMITTED'"
@@ -161,7 +225,7 @@ try {
   const orderColumns = [
     ['slip_no', 'INT UNSIGNED NULL'],
     ['estimated_minutes', 'SMALLINT UNSIGNED NULL'],
-    ['original_estimated_minutes', 'SMALLINT UNSIGNED NULL'],
+    ['estimated_seconds', 'TINYINT UNSIGNED NOT NULL DEFAULT 0'],
     ['accepted_at', 'DATETIME NULL'],
     ['estimated_ready_at', 'DATETIME NULL'],
     ['timer_paused_at', 'DATETIME NULL'],
@@ -183,9 +247,6 @@ try {
     await ensureColumn('order_items', 'category_name_snapshot', 'VARCHAR(100) NULL');
     await ensureIndex('order_items', 'idx_order_items_order_menu', 'INDEX idx_order_items_order_menu(order_id,menu_item_id)');
   }
-  await pool.query('UPDATE orders SET original_estimated_minutes=estimated_minutes WHERE original_estimated_minutes IS NULL AND estimated_minutes IS NOT NULL');
-  await ensureColumn('order_status_history', 'old_estimated_minutes', 'SMALLINT UNSIGNED NULL');
-  await ensureColumn('order_status_history', 'new_estimated_minutes', 'SMALLINT UNSIGNED NULL');
   const [orders] = await pool.query('SELECT id,session_id,slip_no FROM orders ORDER BY session_id,created_at,id');
   let currentSessionId = null;
   let nextSlipNumber = 1;
@@ -231,9 +292,6 @@ try {
      WHERE s.status='PAYMENT_REQUESTED' AND p.id IS NULL`
   );
   console.log(`Migration complete: ${statements.length} statements ran.`);
-} catch (error) {
-  console.error('Migration failed; the database schema may be incomplete:', error);
-  process.exitCode = 1;
 } finally {
   await pool.end();
 }

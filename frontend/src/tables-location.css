@@ -12,9 +12,74 @@
   gap: 11px;
 }
 
+.floor-plan-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  margin: -12px -12px 12px;
+  padding: 10px 13px;
+  border-radius: 15px 15px 0 0;
+  background: linear-gradient(110deg, #064e38, #08744f);
+  color: #fff;
+}
+
+.floor-plan-header-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(255,255,255,.14);
+  font-size: 25px;
+}
+
+.floor-plan-header>div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.floor-plan-header h2 {
+  margin: 0;
+  color: #fff;
+  font: 800 17px Manrope;
+}
+
+.floor-plan-header small {
+  color: #d4eee2;
+  font-size: 9px;
+}
+
+.floor-live-update {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 7px 9px;
+  border-radius: 20px;
+  background: #fff;
+  color: #176448;
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.floor-live-update i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #16a96d;
+}
+
+.floor-live-update b {
+  color: #08794f;
+  font-size: 12px;
+}
+
 .floor-area-section {
   min-width: 0;
-  padding: 8px;
+  padding: 10px;
   border: 1px solid #e3ede7;
   border-radius: 12px;
   background: #fbfdfb;
@@ -35,6 +100,14 @@
   font-weight: 800;
 }
 
+.floor-area-heading h3>span {
+  display: inline-grid;
+  place-items: center;
+  margin-right: 6px;
+  color: #08794f;
+  font-size: 16px;
+}
+
 .floor-area-heading span {
   padding: 4px 8px;
   border-radius: 14px;
@@ -50,8 +123,10 @@
 }
 
 .floor-area-section .floor-map {
-  min-height: 205px;
-  padding: 9px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   gap: 8px;
 }
 
@@ -65,11 +140,119 @@
 }
 
 .floor-area-section .floor-tables {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
 .floor-area-section .floor-table {
-  min-height: 58px;
+  min-height: 118px;
+  padding: 9px;
+  border: 1px solid #dcebe3;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 5px 14px rgba(16,79,58,.08);
+}
+
+.floor-area-section .floor-table {
+  justify-items: stretch;
+  text-align: left;
+}
+
+.floor-table-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.floor-table-top>b {
+  overflow: hidden;
+  min-width: 0;
+  color: #174d3b;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floor-table-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #dff4e9;
+  color: #08794f;
+  font-size: 19px;
+}
+
+.floor-table>small {
+  width: max-content;
+  padding: 4px 8px;
+  border-radius: 14px;
+  background: #dff4e9;
+  color: #08794f;
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.floor-table-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 4px;
+  width: 100%;
+  padding-top: 7px;
+  border-top: 1px solid #e5eee9;
+}
+
+.floor-table-metrics>span {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 2px;
+  border-radius: 8px;
+  background: #f2f8f5;
+}
+
+.floor-table-metrics i {
+  color: #08794f;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.floor-table-metrics b {
+  overflow: hidden;
+  max-width: 100%;
+  color: #174d3b;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floor-table-metrics small {
+  color: #6b8278;
+  font-size: 8px;
+}
+
+.floor-plan-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.floor-plan-footer button {
+  min-width: 150px;
+  min-height: 40px;
+}
+
+.floor-area-section .floor-table {
+  position: relative;
+}
+
+.floor-area-section .managed-table-menu {
+  position: static;
+  margin-left: auto;
 }
 
 .table-status-filters {
@@ -122,6 +305,22 @@
   white-space: nowrap;
 }
 
+.managed-table-grid {
+  grid-template-columns: 1fr;
+}
+
+.managed-table-card {
+  padding: 10px;
+}
+
+.managed-table-card .managed-table-top {
+  align-items: flex-start;
+}
+
+.managed-table-card .managed-table-actions {
+  margin-top: 9px;
+}
+
 .managed-table-card {
   cursor: pointer;
 }
@@ -134,4 +333,75 @@
   background: #fff;
   color: #153f34;
   font-size: 12px;
+}
+
+.floor-area-section.outdoor .floor-map {
+  display: grid;
+  place-items: center;
+  min-height: 155px;
+  padding: 14px;
+  border: 1px solid #dcebe3;
+  border-radius: 12px;
+  background: #eef8f3;
+}
+
+.floor-area-section.outdoor .floor-tables {
+  display: grid;
+  grid-template-columns: 95px 1fr;
+  align-items: center;
+  width: 100%;
+}
+
+.floor-area-section.outdoor .empty-floor-area {
+  display: grid;
+  gap: 4px;
+  color: #174d3b;
+  font-size: 12px;
+  text-align: left;
+}
+
+.floor-area-section.outdoor .empty-floor-area::before {
+  content: '♧';
+  display: grid;
+  place-items: center;
+  grid-row: 1 / 3;
+  width: 78px;
+  height: 78px;
+  border-radius: 18px;
+  background: #dff4e9;
+  color: #08794f;
+  font-size: 42px;
+}
+
+.floor-area-section.outdoor .empty-floor-area::after {
+  content: 'Add outdoor tables to expand your cafe space.';
+  color: #6b8278;
+  font-size: 9px;
+}
+
+@media (max-width: 520px) {
+  .floor-plan-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .floor-live-update {
+    margin-left: 52px;
+  }
+
+  .floor-area-section .floor-tables {
+    grid-template-columns: repeat(2, minmax(0,1fr));
+  }
+
+  .floor-area-section.outdoor .floor-tables {
+    grid-template-columns: 74px 1fr;
+  }
+
+  .floor-table-metrics {
+    gap: 2px;
+  }
+
+  .floor-table-metrics b {
+    font-size: 8px;
+  }
 }

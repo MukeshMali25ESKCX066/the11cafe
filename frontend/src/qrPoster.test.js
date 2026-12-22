@@ -7,7 +7,9 @@ import {PNG} from 'pngjs';
 import QRCode from 'qrcode';
 import {
   calculatePosterQrPanel,
+  calculateWebsiteLabelBox,
   createQrRenderPlan,
+  POSTER_WEBSITE_URL,
   QR_BORDER_WIDTH_RATIO,
   QR_LOGO_PADDING_RATIO,
   QR_LOGO_WIDTH_RATIO,
@@ -135,7 +137,7 @@ test('QR panel geometry follows the requested ratios and tight border fit', () =
   const plan = createQrRenderPlan(url, POSTER_WIDTH);
   const panel = calculatePosterQrPanel(POSTER_WIDTH, POSTER_HEIGHT, plan);
 
-  assert.equal(QR_QUIET_ZONE, 2);
+  assert.equal(QR_QUIET_ZONE, 4);
   assert.equal(plan.borderWidth, Math.round(POSTER_WIDTH * QR_BORDER_WIDTH_RATIO));
   assert.equal(plan.maxPanelSide, Math.round(POSTER_WIDTH * QR_PANEL_MAX_WIDTH_RATIO));
   assert.equal(plan.moduleSize, Math.floor(
@@ -148,6 +150,18 @@ test('QR panel geometry follows the requested ratios and tight border fit', () =
   assert.ok(Math.abs(panel.y + panel.height / 2 - POSTER_HEIGHT * QR_PANEL_CENTER_Y_RATIO) <= 0.5);
   assert.equal(plan.logoWidth, plan.moduleCount * plan.moduleSize * QR_LOGO_WIDTH_RATIO);
   assert.equal(plan.logoCircleSize, plan.logoWidth * (1 + QR_LOGO_PADDING_RATIO * 2));
+});
+
+test('website label fits below the QR panel without overlapping the poster footer', () => {
+  const plan = createQrRenderPlan('https://the11cafe.vercel.app/customer/qr-token-table-01', POSTER_WIDTH);
+  const panel = calculatePosterQrPanel(POSTER_WIDTH, POSTER_HEIGHT, plan);
+  const label = calculateWebsiteLabelBox(POSTER_WIDTH, POSTER_HEIGHT, panel);
+
+  assert.equal(POSTER_WEBSITE_URL, 'https://the11.cafe/');
+  assert.ok(label.y >= panel.y + panel.height);
+  assert.ok(label.x >= 0);
+  assert.ok(label.x + label.width <= POSTER_WIDTH);
+  assert.ok(label.y + label.height < POSTER_HEIGHT * 0.795);
 });
 
 test('QR poster rejects missing URLs and invalid poster dimensions', () => {

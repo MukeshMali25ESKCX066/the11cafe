@@ -27,7 +27,6 @@ html {
 body {
   width: 100%;
   min-height: 100vh;
-  min-height: 100dvh;
 
   background: var(--background);
   color: var(--text-primary);
@@ -43,17 +42,6 @@ body {
 #root {
   width: 100%;
   min-height: 100vh;
-  min-height: 100dvh;
-}
-
-.homepage-deferred-section {
-  min-height: 100vh;
-  min-height: 100dvh;
-}
-
-.homepage-deferred-section[data-section-height="long"] {
-  min-height: 120vh;
-  min-height: 120dvh;
 }
 
 /* ==========================================

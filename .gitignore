@@ -6,5 +6,6 @@ dist/
 .env.*
 !.env.example
 backend/uploads/
+backend/private/
 npm-debug.log*
 .DS_Store

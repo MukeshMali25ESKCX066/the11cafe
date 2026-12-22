@@ -73,64 +73,40 @@
 .notification-actions .notification-khata-open{border-color:#d6e8dc;background:#eff8f2;color:#176443}
 @media(max-width:600px){.notification-anchor{top:12px;right:12px}.notification-dialog{padding:17px;border-radius:15px}.notification-overlay{padding:10px}.notification-dialog{max-height:calc(100vh - 20px)}.notification-actions{display:grid;grid-template-columns:1fr 1fr}.notification-actions button{padding:8px}.notification-actions .notification-accept:only-child,.notification-actions .notification-open-bill{grid-column:1/-1}}
 .notification-dialog.cash-order-alert{border-top-color:#bd8a22}
-.notification-dialog.order-payment-dialog{width:min(1080px,100%)}
-.notification-order-details{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(270px,.9fr);gap:12px;padding:0;border:0;background:transparent}
-.notification-order-main,.notification-order-side{display:grid;align-content:start;gap:12px;min-width:0}
-.notification-order-card{padding:14px;border:1px solid #e1ece5;border-radius:13px;background:#fbfdfb}
-.notification-order-card h2{margin:0 0 11px;color:#214c3d;font:800 13px Manrope}
-.notification-order-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:10px;border-radius:10px;background:#f1f8f3}
-.notification-order-meta>div{display:grid;gap:3px;min-width:0}
-.notification-order-meta span,.notification-payment-summary span,.notification-cash-calculator span{color:#74877c;font-size:9px;font-weight:700}
-.notification-order-meta strong{overflow-wrap:anywhere;color:#214c3d;font-size:10px}
-.notification-order-items{display:grid;gap:2px;margin-top:8px}
-.notification-order-item{display:flex;align-items:center;gap:10px;min-width:0;padding:8px 0;border-bottom:1px solid #e8efeb}
-.notification-order-image{display:grid;place-items:center;flex:0 0 48px;width:48px;height:48px;overflow:hidden;border-radius:9px;background:#eaf4ed;color:#34744c;font-size:21px}
-.notification-order-image img{width:100%;height:100%;object-fit:cover}
-.notification-order-item-copy{display:grid;flex:1;min-width:0;gap:4px;color:#315b47;font-size:10px}
-.notification-order-item-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.notification-order-item-copy small{color:#74877c;font-size:9px}
-.notification-order-item>b{color:#214c3d;font-size:10px;white-space:nowrap}
-.notification-order-details .notification-total{padding-top:10px}
-.notification-eta input,.notification-cash-calculator>input{width:100%;min-height:40px;padding:8px 10px;border:1px solid #d6e5db;border-radius:9px;background:#fff;color:#214b3c;font-size:13px;font-weight:800}
-.notification-prep-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.notification-prep-chips button{min-width:35px;padding:6px 8px;border:1px solid #d4e4da;border-radius:20px;background:#fff;color:#436c56;font-size:9px;font-weight:800}
-.notification-prep-chips button.selected{border-color:#08794f;background:#e4f3e9;color:#08794f}
-.notification-prep-preview{margin:9px 0 0;color:#08794f;font-size:11px;font-weight:800}
-.notification-cash-calculator{display:grid;gap:9px}
-.notification-cash-calculator>div,.notification-payment-summary>div{display:flex;justify-content:space-between;gap:10px;padding-top:8px;border-top:1px solid #e8efeb}
-.notification-cash-calculator>div strong,.notification-payment-summary>div strong{color:#214c3d;font-size:11px}
-.notification-payment-summary{display:grid;gap:9px}
-.notification-payment-summary h2{margin-bottom:2px}
-.notification-print-receipt{min-height:40px;padding:9px 12px;border:1px solid #cfe3d6;border-radius:9px;background:#edf7f0;color:#175b43;font-size:10px;font-weight:800}
-.notification-print-receipt:disabled{opacity:.55;cursor:not-allowed}
-@media(max-width:760px){.notification-order-details{grid-template-columns:1fr}.notification-dialog.order-payment-dialog{width:min(640px,100%)}}
-@media(max-width:430px){.notification-order-meta{grid-template-columns:1fr 1fr}.notification-order-card{padding:11px}.notification-order-image{flex-basis:42px;width:42px;height:42px}}
-.notification-order-khata-toggle{display:flex;align-items:flex-start;gap:8px;padding:9px;border:1px solid #d5e8dc;border-radius:9px;background:#eef8f1;color:#245640;font-size:10px;font-weight:800;line-height:1.45}
-.notification-order-khata-toggle input,.notification-order-khata-confirm input{flex:0 0 auto;accent-color:#08794f}
-.notification-order-khata{display:grid;gap:9px;padding:10px;border:1px solid #d5e8dc;border-radius:10px;background:#f4faf6}
-.notification-order-khata h3{margin:0;color:#174b36;font:800 12px Manrope}
-.notification-order-khata>label{display:grid;gap:5px;color:#49675a;font-size:9px;font-weight:800}
-.notification-order-khata>label input:not([type=checkbox]){width:100%;min-height:36px;padding:8px 10px;border:1px solid #dce8e1;border-radius:8px;background:#fff;color:#214b3c;font-size:11px}
-.notification-order-khata .notification-khata-selected{display:grid;gap:4px;margin:0}
-.notification-order-khata .notification-khata-selected small{color:#71847a;font-size:9px}
-.notification-order-khata .notification-khata-selected button{justify-self:start;padding:4px 0;background:transparent;color:#08794f;font-size:9px;font-weight:800}
-.notification-order-khata-confirm{display:flex!important;align-items:flex-start;gap:8px;padding:8px;border-radius:8px;background:#e8f5ec;color:#245640;font-size:9px;line-height:1.45}
-
-@media(max-width:600px){
- .notification-anchor{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right))}
- .notification-menu{right:0;width:min(24rem,calc(100vw - 16px));max-height:min(70dvh,38rem)}
- .notification-overlay{display:block;height:100vh;height:100dvh;overflow-y:auto;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);overscroll-behavior:contain}
- .notification-dialog{width:100%;max-height:none;min-height:100vh;min-height:100dvh;padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));border-radius:0}
- .notification-dialog.order-payment-dialog{display:flex;flex-direction:column;width:100%;height:100vh;height:100dvh;min-height:0;overflow:hidden;padding:0}
- .notification-dialog.order-payment-dialog>.notification-dialog-header,
- .notification-dialog.order-payment-dialog>h1,
- .notification-dialog.order-payment-dialog>.notification-table-label,
- .notification-dialog.order-payment-dialog>.notification-error,
- .notification-dialog.order-payment-dialog>.notification-resolved{flex:0 0 auto;padding-right:max(12px,env(safe-area-inset-right));padding-left:max(12px,env(safe-area-inset-left))}
- .notification-dialog.order-payment-dialog>.notification-dialog-header{padding-top:max(12px,env(safe-area-inset-top))}
- .notification-dialog.order-payment-dialog>.notification-order-details{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;padding:8px 12px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
- .notification-dialog.order-payment-dialog>.notification-actions{position:sticky;z-index:3;bottom:0;flex:0 0 auto;grid-template-columns:repeat(2,minmax(0,1fr));margin:0;padding:10px max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));border-top:1px solid #e3ece6;background:#fff}
- .notification-dialog.order-payment-dialog>.notification-actions button{min-width:0;min-height:44px;padding:9px;font-size:13px;line-height:1.25;white-space:normal}
- .notification-dialog input:not([type=checkbox]):not([type=radio]),.notification-dialog select,.notification-dialog textarea{min-height:44px;font-size:16px!important}
- .notification-prep-chips button,.notification-khata-list button,.notification-dialog-header>button{min-width:44px;min-height:44px}
-}
+.notification-dialog.order-confirmation{width:min(980px,100%);max-height:calc(100vh - 40px);padding:20px}
+.notification-order-confirmation{display:grid;gap:11px}
+.notification-confirmation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.notification-order-section{min-width:0;background:linear-gradient(145deg,#fff,#f7fbf8)}
+.notification-order-section h2{margin:0 0 8px}
+.notification-order-section-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.notification-order-section-heading>span{padding:5px 8px;border-radius:14px;background:#e4f5eb;color:#176443;font-size:9px;font-weight:800}
+.notification-confirm-input{display:grid;gap:6px;margin-top:10px;color:#315b49;font-size:10px;font-weight:800}
+.notification-confirm-input small{color:#70847a;font-size:9px;font-weight:600}
+.notification-confirm-input input,.notification-confirm-input select{width:100%;min-height:39px;padding:8px 10px;border:1px solid #cfe1d6;border-radius:9px;background:#fff;color:#173f34;font-size:12px}
+.notification-preparation-inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.notification-preparation-inputs label{display:grid;gap:5px;color:#315b49;font-size:10px;font-weight:800}
+.notification-preparation-inputs input{width:100%;min-height:39px;padding:8px 10px;border:1px solid #cfe1d6;border-radius:9px;background:#fff;color:#173f34;font-size:16px}
+.notification-khata-toggle{display:flex;align-items:center;gap:8px;margin-top:12px;padding:10px;border:1px solid #d6e8dc;border-radius:9px;background:#eff8f2;color:#176443;font-size:10px;font-weight:800}
+.notification-khata-toggle input{width:16px;height:16px;accent-color:#08794f}
+.notification-khata-due{margin:9px 0 0;color:#715515;font-size:10px}
+.notification-khata-due strong{color:#926000}
+.notification-cash-change{margin:9px 0 0;padding:8px 10px;border:1px solid #cfe7d8;border-radius:9px;background:#eff8f2;color:#176443;font-size:10px}
+.notification-cash-change strong{color:#08794f}
+.notification-khata-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.notification-khata-heading>span{padding:5px 8px;border-radius:14px;background:#08794f;color:#fff;font-size:8px;font-weight:800}
+.notification-khata-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:4px;border:1px solid #d7e9dd;border-radius:10px;background:#eaf7ef}
+.notification-khata-modes button{min-height:34px;padding:7px;border-radius:8px;background:transparent;color:#4f6a5e;font-size:9px;font-weight:800}
+.notification-khata-modes button.active{background:#08794f;color:#fff}
+.notification-khata-list button.selected{background:#e7f6ec}
+.notification-khata-selected{display:grid;gap:3px;padding:10px;border:1px solid #cfe7d8;border-radius:10px;background:#eaf8ef;color:#315b47;font-size:10px}
+.notification-khata-selected>span{color:#637a70}
+.notification-khata-selected>b{color:#08794f;font-size:12px}
+.notification-khata-duplicate{margin:0;padding:8px 10px;border:1px solid #f1d59a;border-radius:9px;background:#fff8e9;color:#76561b;font-size:9px}
+.notification-dialog.order-confirmation .notification-actions{position:sticky;bottom:-20px;z-index:3;margin:15px -20px -20px;padding:14px 20px 20px;border-top:1px solid #dce8e1;background:#fff}
+.notification-proof-preview{display:grid;justify-items:start;gap:8px;max-width:100%;margin-top:11px;padding:9px;border:1px solid #d5e8dd;border-radius:10px;background:#f1faf5;color:#08794f;font-size:10px;font-weight:800;text-align:left}
+.notification-proof-preview img{display:block;max-width:min(100%,360px);max-height:180px;object-fit:contain;border-radius:7px;background:#fff}
+.notification-proof-overlay{position:fixed;z-index:1400;inset:0;display:grid;place-items:center;padding:20px;background:#06170fdf}
+.notification-proof-dialog{position:relative;display:grid;place-items:center;width:min(1000px,100%);height:min(90vh,900px);padding:20px;border:1px solid #d7e8df;border-radius:14px;background:#fff}
+.notification-proof-dialog>button{position:absolute;top:8px;right:8px;width:34px;height:34px;border-radius:50%;background:#eaf4ee;color:#174b36;font-size:23px}
+.notification-proof-dialog img{max-width:100%;max-height:100%;object-fit:contain}
+@media(max-width:720px){.notification-dialog.order-confirmation{padding:15px}.notification-confirmation-grid{grid-template-columns:1fr}.notification-order-section-heading{align-items:flex-start;flex-direction:column}.notification-preparation-inputs{grid-template-columns:1fr 1fr}.notification-dialog.order-confirmation .notification-actions{bottom:-15px;margin:15px -15px -15px;padding:12px 15px 15px}.notification-khata-modes{grid-template-columns:1fr}.notification-dialog.order-confirmation input,.notification-dialog.order-confirmation select{font-size:16px}}

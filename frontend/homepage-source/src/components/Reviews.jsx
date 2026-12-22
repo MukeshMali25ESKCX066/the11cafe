@@ -19,6 +19,16 @@ function safeExternalUrl(value) {
   }
 }
 
+function safeSurveyPath(value) {
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin !== window.location.origin || !url.pathname.startsWith("/survey/")) return "";
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return "";
+  }
+}
+
 function GoogleStars({ rating }) {
   return (
     <span className="google-review-stars" aria-label={`${rating} out of 5 stars`}>
@@ -41,11 +51,15 @@ function Reviews() {
   const [reviewCount, setReviewCount] = useState(0);
   const [mapsUrl, setMapsUrl] = useState(cafeMapsUrl);
   const [writeReviewUrl, setWriteReviewUrl] = useState("");
+  const [homepageSurvey, setHomepageSurvey] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
+    let homepageResolved = false;
+    let googleReviewsLoaded = false;
+    let refreshingHomepage = false;
 
     async function loadGoogleReviews() {
       try {
@@ -97,10 +111,50 @@ function Reviews() {
       }
     }
 
-    loadGoogleReviews();
-    loadGoogleReviewLink();
+    async function loadGoogleContent() {
+      if (googleReviewsLoaded) return;
+      googleReviewsLoaded = true;
+      await Promise.all([loadGoogleReviews(), loadGoogleReviewLink()]);
+    }
+
+    async function loadHomepageFeedback() {
+      if (refreshingHomepage) return;
+      refreshingHomepage = true;
+      try {
+        const response = await fetch("/api/public/homepage-feedback", {
+          cache: "no-store",
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(data?.error || `Homepage feedback request failed (${response.status})`);
+        }
+        if (!active) return;
+        homepageResolved = true;
+        const surveyPath = safeSurveyPath(data?.survey_url);
+        if (data?.type === "SURVEY" && surveyPath && data.survey?.title) {
+          setHomepageSurvey({ ...data.survey, surveyPath });
+          setLoading(false);
+          return;
+        }
+        setHomepageSurvey(null);
+        await loadGoogleContent();
+      } catch (loadError) {
+        if (!active) return;
+        console.error("Homepage feedback could not be loaded:", loadError);
+        if (homepageResolved) return;
+        homepageResolved = true;
+        setHomepageSurvey(null);
+        await loadGoogleContent();
+      } finally {
+        refreshingHomepage = false;
+      }
+    }
+
+    loadHomepageFeedback();
+    const refreshInterval = window.setInterval(loadHomepageFeedback, 30000);
     return () => {
       active = false;
+      window.clearInterval(refreshInterval);
     };
   }, []);
 
@@ -112,11 +166,46 @@ function Reviews() {
   }
 
   return (
-    <section className="reviews-section" aria-labelledby="reviews-heading">
+    <section className="reviews-section" aria-label="Cafe guest feedback">
       <div className="reviews-glow reviews-glow-one" aria-hidden="true" />
       <div className="reviews-glow reviews-glow-two" aria-hidden="true" />
 
       <div className="reviews-container">
+        {loading ? (
+          <p className="reviews-message" role="status">Loading guest feedback…</p>
+        ) : homepageSurvey ? (
+          <div className="homepage-survey-section">
+            <header className="homepage-survey-header">
+              <span className="homepage-survey-brand">
+                {homepageSurvey.logo_url ? (
+                  <img src={homepageSurvey.logo_url} alt="" onError={(event) => { event.currentTarget.hidden = true; }} />
+                ) : (
+                  <span className="homepage-survey-brand-mark" aria-hidden="true">11</span>
+                )}
+                The Elevene 11 Cafe
+              </span>
+              <span className="homepage-survey-eyebrow">WE VALUE YOUR FEEDBACK</span>
+              <h2>{homepageSurvey.title}</h2>
+              <p>{homepageSurvey.description || "We would love to hear about your visit."}</p>
+            </header>
+
+            {homepageSurvey.questions?.length > 0 && (
+              <div className="homepage-survey-question-preview" aria-label="Survey questions preview">
+                {homepageSurvey.questions.map((question, index) => (
+                  <div key={`${question.title}-${index}`}>
+                    <span>{String(index + 1).padStart(2, "0")}</span>
+                    <strong>{question.title}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <a className="homepage-survey-start" href={homepageSurvey.surveyPath}>
+              Start Survey <ArrowUpRight size={18} aria-hidden="true" />
+            </a>
+          </div>
+        ) : (
+          <>
         <header className="reviews-header">
           <span className="reviews-label">
             <i aria-hidden="true" />
@@ -228,6 +317,8 @@ function Reviews() {
             </a>
           )}
         </div>
+          </>
+        )}
       </div>
     </section>
   );

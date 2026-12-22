@@ -20,7 +20,8 @@ export function computeOrderProgress(order, serverNowMs, milestones = getProgres
     return {remaining_seconds: null, progress_percent: 0, progress_stage: 'CANCELLED', timer_paused: false, is_overdue: false};
   }
 
-  const estimateSeconds = Number(order.estimated_minutes || 0) * 60;
+  const estimateSeconds = Number(order.estimated_minutes || 0) * 60
+    + Number(order.estimated_seconds || 0);
   const acceptedAtMs = Number(order.accepted_at_ms || 0);
   if (!estimateSeconds || !acceptedAtMs) {
     return {remaining_seconds: null, progress_percent: 0, progress_stage: 'WAITING_FOR_ACCEPTANCE', timer_paused: false, is_overdue: false};
@@ -34,7 +35,10 @@ export function computeOrderProgress(order, serverNowMs, milestones = getProgres
     - Number(order.total_paused_seconds || 0)
     - ongoingPauseSeconds
   );
-  const remaining = Math.max(0, estimateSeconds - activeElapsed);
+  const deadlineMs = Number(order.estimated_ready_at_ms || 0);
+  const remaining = deadlineMs
+    ? Math.max(0, (deadlineMs - (isPaused ? pausedAtMs : serverNowMs)) / 1000)
+    : Math.max(0, estimateSeconds - activeElapsed);
   const progress = Math.min(100, Math.max(0, activeElapsed / estimateSeconds * 100));
   let stage;
   if (isPaused) stage = 'PAUSED';

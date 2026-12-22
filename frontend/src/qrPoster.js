@@ -1,15 +1,18 @@
 import QRCode from 'qrcode';
+import {jsPDF} from 'jspdf';
 
-export const QR_QUIET_ZONE = 2;
-export const QR_PANEL_MAX_WIDTH_RATIO = 0.615;
-export const QR_PANEL_CENTER_Y_RATIO = 0.569;
+export const QR_QUIET_ZONE = 4;
+export const QR_PANEL_MAX_WIDTH_RATIO = 0.54;
+export const QR_PANEL_CENTER_Y_RATIO = 0.545;
 export const QR_BORDER_WIDTH_RATIO = 0.003;
 export const QR_LOGO_WIDTH_RATIO = 0.19;
 export const QR_LOGO_PADDING_RATIO = 0.1;
+export const POSTER_WEBSITE_URL = 'https://the11.cafe/';
 
 const POSTER_SCALE = 3;
 const QR_BORDER_COLOR = '#02a64f';
 const QR_RENDERER_COLOR = {dark: '#000000', light: '#FFFFFF'};
+const POSTER_FEATURES_TOP_RATIO = 0.795;
 
 function loadImage(source, description) {
   return new Promise((resolve, reject) => {
@@ -107,6 +110,26 @@ export function calculatePosterQrPanel(posterWidth, posterHeight, plan) {
   };
 }
 
+export function calculateWebsiteLabelBox(posterWidth, posterHeight, panel) {
+  if (![posterWidth, posterHeight, panel?.x, panel?.y, panel?.width, panel?.height].every(Number.isFinite)
+    || posterWidth <= 0 || posterHeight <= 0 || panel.width <= 0 || panel.height <= 0) {
+    throw new Error('Poster dimensions must be positive to place the website link.');
+  }
+  const top = panel.y + panel.height + Math.round(posterWidth * 0.006);
+  const bottom = Math.floor(posterHeight * POSTER_FEATURES_TOP_RATIO) - Math.round(posterWidth * 0.006);
+  const height = bottom - top;
+  if (height < posterWidth * 0.05) {
+    throw new Error('The QR code leaves insufficient space for the website details.');
+  }
+  const width = Math.round(panel.width * 0.9);
+  return {
+    x: Math.round((posterWidth - width) / 2),
+    y: top,
+    width,
+    height,
+  };
+}
+
 function paintQrPanel(context, panel, qrImage, plan) {
   context.fillStyle = QR_BORDER_COLOR;
   drawRoundedRect(context, panel.x, panel.y, panel.width, panel.height, plan.outerRadius);
@@ -121,6 +144,36 @@ function paintQrPanel(context, panel, qrImage, plan) {
 
   context.imageSmoothingEnabled = false;
   context.drawImage(qrImage, whiteX, whiteY, plan.qrSize, plan.qrSize);
+}
+
+function drawWebsiteDetails(context, box) {
+  const centerX = box.x + box.width / 2;
+  const radius = Math.min(24, box.height / 8);
+  context.fillStyle = '#FFFFFF';
+  drawRoundedRect(context, box.x, box.y, box.width, box.height, radius);
+  context.fill();
+  context.strokeStyle = '#8bd8ba';
+  context.lineWidth = Math.max(2, box.width * 0.002);
+  drawRoundedRect(context, box.x, box.y, box.width, box.height, radius);
+  context.stroke();
+
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#064E3B';
+  context.font = '700 32px Arial, sans-serif';
+  context.fillText('VISIT OUR WEBSITE', centerX, box.y + box.height * 0.23);
+
+  context.fillStyle = '#08794f';
+  context.font = '700 44px Arial, sans-serif';
+  context.fillText(POSTER_WEBSITE_URL, centerX, box.y + box.height * 0.52);
+  const urlWidth = context.measureText(POSTER_WEBSITE_URL).width;
+  context.fillRect(centerX - urlWidth / 2, box.y + box.height * 0.52 + 27, urlWidth, 3);
+
+  context.fillStyle = '#164635';
+  context.font = '600 30px Arial, sans-serif';
+  context.fillText('Enjoy Your Experience!', centerX, box.y + box.height * 0.81);
+  context.textAlign = 'start';
+  context.textBaseline = 'alphabetic';
 }
 
 function clearLegacyTemplateQrArea(context, template, canvas, panel) {
@@ -166,6 +219,43 @@ function clearLegacyTemplateQrArea(context, template, canvas, panel) {
   rightBackground.addColorStop(1, '#e8f8f2');
   context.fillStyle = rightBackground;
   context.fillRect(panelRight, panel.y, right * scaleX - panelRight, panel.height);
+}
+
+async function renderTablePoster(table, qr) {
+  const tableName = String(table?.table_name || table?.name || '').trim();
+  if (!tableName) throw new Error('Table name is required to generate a poster.');
+  if (!qr?.codeImage || !qr.plan) throw new Error('Table QR image is missing.');
+
+  const templateUrl = `${import.meta.env.BASE_URL}qr-poster-template.png`;
+  const [template, qrImage] = await Promise.all([
+    loadImage(templateUrl, 'the QR poster template'),
+    loadImage(qr.codeImage, 'the table QR image'),
+  ]);
+  const canvas = document.createElement('canvas');
+  canvas.width = template.naturalWidth * POSTER_SCALE;
+  canvas.height = template.naturalHeight * POSTER_SCALE;
+  if (canvas.width !== qr.plan.posterWidth) {
+    throw new Error('Poster template dimensions changed; regenerate the table QR.');
+  }
+
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not prepare the QR poster canvas.');
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(template, 0, 0, canvas.width, canvas.height);
+
+  const panel = calculatePosterQrPanel(canvas.width, canvas.height, qr.plan);
+  const websiteLabelBox = calculateWebsiteLabelBox(canvas.width, canvas.height, panel);
+  clearLegacyTemplateQrArea(context, template, canvas, panel);
+  paintQrPanel(context, panel, qrImage, qr.plan);
+  drawWebsiteDetails(context, websiteLabelBox);
+
+  return {canvas, tableName, websiteLabelBox};
+}
+
+function posterFileName(tableName, extension) {
+  const fileName = tableName.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'table';
+  return `${fileName}-QR-poster.${extension}`;
 }
 
 export async function createTableQrImage(qrUrl) {
@@ -223,40 +313,41 @@ export async function createTableQrImage(qrUrl) {
 }
 
 export async function generateTablePoster(table, qr) {
-  const tableName = String(table?.table_name || table?.name || '').trim();
-  if (!tableName) throw new Error('Table name is required to generate a poster.');
-  if (!qr?.codeImage || !qr.plan) throw new Error('Table QR image is missing.');
-
-  const templateUrl = `${import.meta.env.BASE_URL}qr-poster-template.png`;
-  const [template, qrImage] = await Promise.all([
-    loadImage(templateUrl, 'the QR poster template'),
-    loadImage(qr.codeImage, 'the table QR image'),
-  ]);
-  const canvas = document.createElement('canvas');
-  canvas.width = template.naturalWidth * POSTER_SCALE;
-  canvas.height = template.naturalHeight * POSTER_SCALE;
-  if (canvas.width !== qr.plan.posterWidth) {
-    throw new Error('Poster template dimensions changed; regenerate the table QR.');
-  }
-
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Could not prepare the QR poster canvas.');
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(template, 0, 0, canvas.width, canvas.height);
-
-  const panel = calculatePosterQrPanel(canvas.width, canvas.height, qr.plan);
-  clearLegacyTemplateQrArea(context, template, canvas, panel);
-  paintQrPanel(context, panel, qrImage, qr.plan);
-
+  const {canvas, tableName} = await renderTablePoster(table, qr);
   const poster = await canvasToPng(canvas, 'the QR poster');
   const objectUrl = URL.createObjectURL(poster);
   const link = document.createElement('a');
-  const fileName = tableName.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'table';
-  link.download = `${fileName}-QR-poster.png`;
+  link.download = posterFileName(tableName, 'png');
   link.href = objectUrl;
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+export async function generateTablePosterPdf(table, qr) {
+  const {canvas, tableName, websiteLabelBox} = await renderTablePoster(table, qr);
+  const posterImage = canvas.toDataURL('image/png');
+  const pageWidth = 8 * 72;
+  const pageHeight = 12 * 72;
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: [pageWidth, pageHeight],
+    compress: true,
+  });
+  pdf.addImage(posterImage, 'PNG', 0, 0, pageWidth, pageHeight);
+
+  const scaleX = pageWidth / canvas.width;
+  const scaleY = pageHeight / canvas.height;
+  const linkX = websiteLabelBox.x + websiteLabelBox.width * 0.08;
+  const linkY = websiteLabelBox.y + websiteLabelBox.height * 0.37;
+  pdf.link(
+    linkX * scaleX,
+    linkY * scaleY,
+    websiteLabelBox.width * 0.84 * scaleX,
+    websiteLabelBox.height * 0.28 * scaleY,
+    {url: POSTER_WEBSITE_URL},
+  );
+  pdf.save(posterFileName(tableName, 'pdf'));
 }

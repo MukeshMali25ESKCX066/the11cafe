@@ -18,9 +18,10 @@ import {computeOrderProgress, getProgressMilestones} from './order-tracking.js';
 import {getSessionClosureReadiness} from './session-lifecycle.js';
 import {allocateCustomerPayment, normalizeMobile} from './customer-ledger.js';
 import {createUpiLink, validUpiReference, validUpiVpa} from './upi-payment.js';
+import {aggregateBillSnapshots,calculateBill,paiseFromNumber,paiseToDecimal} from './billing-engine.js';
 import {registerOrderHistoryRoutes} from './order-history.js';
 import {normalizeMenuItemIds} from './menu-domain.js';
-import {parsePaise,parsePreparationMinutes,validateCashReceipt} from './order-payment-validation.js';
+import {registerSurveyRoutes} from './survey-routes.js';
 import {
  MAX_NOTIFICATION_REMINDERS,
  NOTIFICATION_REMINDER_INTERVAL_SECONDS,
@@ -144,8 +145,6 @@ const imageUpload=multer({storage:multer.diskStorage({
 }});
 const paymentProofDirectory=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../private/payment-proofs');
 fs.mkdirSync(paymentProofDirectory,{recursive:true});
-const menuImportTempDirectory=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../private/menu-import-temp');
-fs.mkdirSync(menuImportTempDirectory,{recursive:true});
 const paymentProofUpload=multer({storage:multer.diskStorage({
  destination:paymentProofDirectory,
  filename:(_req,file,callback)=>callback(null,`${crypto.randomUUID()}${imageExtensions[file.mimetype]}`)
@@ -166,24 +165,16 @@ function parsePaymentProof(req,res,next){
  });
 }
 const menuImportImageUpload=multer({
- storage:multer.diskStorage({
-  destination:menuImportTempDirectory,
-  filename:(_req,file,callback)=>callback(null,`${crypto.randomUUID()}${imageExtensions[file.mimetype]}`)
- }),
+ storage:multer.memoryStorage(),
  limits:{fileSize:5*1024*1024,files:100,fields:2,fieldSize:1024*1024},
  fileFilter:(_req,file,callback)=>{
   if(!imageExtensions[file.mimetype])return callback(new Error('Menu photos must be JPG, PNG or WebP images'));
   callback(null,true);
  }
 });
-async function cleanupMenuImportTempFiles(files){
- await Promise.all((files||[]).filter(file=>file.path).map(file=>fs.promises.unlink(file.path).catch(error=>{
-  if(error.code!=='ENOENT')console.error('Menu import temporary file cleanup failed:',error);
- })));
-}
 function parseMenuImportImages(req,res,next){
  menuImportImageUpload.array('images',100)(req,res,error=>{
-  if(error)return cleanupMenuImportTempFiles(req.files).finally(()=>res.status(400).json({error:error.message||'Menu photos could not be uploaded'}));
+  if(error)return res.status(400).json({error:error.message||'Menu photos could not be uploaded'});
   next();
  });
 }
@@ -218,13 +209,39 @@ const khataStaff = [...staff,(req,res,next)=>{
 }];
 registerOrderHistoryRoutes(app,pool,staff);
 const money = n => Math.round(Number(n)*100)/100;
-const maxOrderPrepMinutes=Number(process.env.MAX_ORDER_PREP_MINUTES||120);
-if(!Number.isInteger(maxOrderPrepMinutes)||maxOrderPrepMinutes<1||maxOrderPrepMinutes>240){
- throw new Error('MAX_ORDER_PREP_MINUTES must be an integer from 1 to 240');
-}
-const sessionInactivityWarningMinutes=Number(process.env.SESSION_INACTIVITY_WARNING_MINUTES||15);
-if(!Number.isInteger(sessionInactivityWarningMinutes)||sessionInactivityWarningMinutes<1||sessionInactivityWarningMinutes>1440){
- throw new Error('SESSION_INACTIVITY_WARNING_MINUTES must be an integer from 1 to 1440');
+function resolveMappedTaxRules(config) {
+ const taxRules=(Array.isArray(config?.tax_rules)?config.tax_rules:[])
+  .filter(rule=>rule.active!==false)
+  .map(rule=>({...rule,scope_type:rule.scope_type||'ALL',scope_id:rule.scope_id??null,
+   rate_bps:Number(rule.rate_bps||0),components:Array.isArray(rule.components)?rule.components:[]}));
+ const mappings=Array.isArray(config?.mappings)?config.mappings:[];
+ const resolved=[];
+ for(const mapping of mappings){
+  if(mapping.target_type==='PRODUCT'){
+   if(mapping.mapping_mode==='NO_TAX'){
+    resolved.push({id:null,name:'No tax',scope_type:'PRODUCT',scope_id:Number(mapping.target_id),rate_bps:0,components:[],tax_inclusive:Boolean(config?.tax_inclusive)});
+   }else if(mapping.tax_rule_id){
+    const rule=taxRules.find(item=>String(item.id)===String(mapping.tax_rule_id)||Number(item.id)===Number(mapping.tax_rule_id));
+    if(rule)resolved.push({...rule,scope_type:'PRODUCT',scope_id:Number(mapping.target_id)});
+   }
+  }
+  if(mapping.target_type==='CATEGORY'){
+   if(mapping.mapping_mode==='NO_TAX'){
+    resolved.push({id:null,name:'No tax',scope_type:'CATEGORY',scope_id:Number(mapping.target_id),rate_bps:0,components:[],tax_inclusive:Boolean(config?.tax_inclusive)});
+   }else if(mapping.tax_rule_id){
+    const rule=taxRules.find(item=>String(item.id)===String(mapping.tax_rule_id)||Number(item.id)===Number(mapping.tax_rule_id));
+    if(rule)resolved.push({...rule,scope_type:'CATEGORY',scope_id:Number(mapping.target_id)});
+   }
+  }
+ }
+ for(const rule of taxRules){
+  if(!resolved.some(row=>{
+   if(rule.scope_type==='PRODUCT')return row.scope_type==='PRODUCT'&&Number(row.scope_id)===Number(rule.scope_id);
+   if(rule.scope_type==='CATEGORY')return row.scope_type==='CATEGORY'&&Number(row.scope_id)===Number(rule.scope_id);
+   return row.scope_type==='ALL';
+  }))resolved.push(rule);
+ }
+ return resolved;
 }
 const customerCafeId = user => Number(user?.cafe_id);
 async function getCafeUpiConfig(executor,cafeId){
@@ -340,11 +357,153 @@ function parseOrderPaymentItems(value){
  if(!Array.isArray(items)||!items.length)throw new Error('The saved order items are invalid');
  return items;
 }
-async function createVerifiedOrder(connection,request,actorId,estimatedMinutes){
+function parseBillingSnapshot(value){
+ const snapshot=typeof value==='string'?JSON.parse(value):value;
+ if(!snapshot||!Number.isSafeInteger(Number(snapshot.grand_total_paise))||Number(snapshot.grand_total_paise)<0){
+  throw new Error('The saved checkout bill is invalid');
+ }
+ return snapshot;
+}
+async function saveCheckoutBillingSnapshot(connection,request,sessionId,orderId=null){
+ const snapshot=parseBillingSnapshot(request.billing_snapshot);
+ await connection.query(
+  `INSERT INTO billing_order_snapshots(
+    cafe_id,session_id,order_id,order_payment_request_id,checkout_id,config_version_id,currency,
+    subtotal_paise,discount_paise,taxable_paise,tax_components,additional_charges_paise,
+    rounding_paise,grand_total_paise,snapshot,calculation_hash
+   ) VALUES(?,?,?,?,?,NULL,'INR',?,?,?,?,?,?,?,?,?)
+   ON DUPLICATE KEY UPDATE
+    session_id=IF(order_id IS NULL,VALUES(session_id),session_id),
+    order_id=COALESCE(order_id,VALUES(order_id))`,
+  [
+   request.cafe_id,sessionId,orderId,request.id,request.checkout_id,
+   snapshot.subtotal_paise,snapshot.discount_paise,snapshot.taxable_paise,
+   JSON.stringify(snapshot.tax_components||[]),snapshot.additional_charges_paise||0,
+   snapshot.rounding_paise||0,snapshot.grand_total_paise,JSON.stringify(snapshot),
+   crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')
+  ]
+ );
+}
+async function createOrJoinSessionForConfirmedOrder(connection,tableId){
+ const [[table]]=await connection.query(
+  'SELECT id,cafe_id FROM cafe_tables WHERE id=? FOR UPDATE',
+  [tableId]
+ );
+ if(!table)throw new Error('The table is no longer available');
+ const [[existing]]=await connection.query(
+  `SELECT s.id,s.session_code,s.status,s.final_bill_requested_at
+   FROM customer_sessions s
+   WHERE s.table_id=? AND s.status='ACTIVE' AND s.final_bill_requested_at IS NULL
+    AND (
+     EXISTS(SELECT 1 FROM orders o WHERE o.session_id=s.id)
+     OR EXISTS(SELECT 1 FROM order_payment_requests p WHERE p.session_id=s.id
+      AND p.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING'))
+     OR EXISTS(SELECT 1 FROM bills b WHERE b.session_id=s.id AND (b.paid_amount>0 OR b.customer_id IS NOT NULL))
+    )
+   ORDER BY s.started_at DESC,s.id DESC LIMIT 1 FOR UPDATE`,
+  [table.id]
+ );
+ if(existing)return {...existing,cafe_id:Number(table.cafe_id)};
+ const code=crypto.randomUUID();
+ const [created]=await connection.query(
+  "INSERT INTO customer_sessions(table_id,session_code,status) VALUES(?,?,'ACTIVE')",
+  [table.id,code]
+ );
+ await connection.query('INSERT INTO bills(session_id,cafe_id) VALUES(?,?)',[created.insertId,table.cafe_id]);
+ return {
+  id:Number(created.insertId),
+  session_code:code,
+  status:'ACTIVE',
+  final_bill_requested_at:null,
+  cafe_id:Number(table.cafe_id)
+ };
+}
+async function switchOrderPaymentRequest(connection,request,method,table){
+ if(['VERIFIED','RECEIVED'].includes(request.status)||request.order_id){
+  return {error:'Payment is already confirmed. The payment method cannot be changed.',confirmed:true,status:request.status};
+ }
+ if(['SUBMITTED','VERIFYING'].includes(request.status)){
+  return {error:'This payment was submitted and is awaiting cafe verification. Ask the cafe to resolve it before switching.',verifying:true,status:request.status};
+ }
+ if(request.status==='LATE_PAYMENT_REVIEW'){
+  return {error:'A late payment is under review. The cafe must resolve it before another payment method can be selected.',verifying:true,status:request.status};
+ }
+ if(!['PENDING','CASH_PENDING','KHATA_PENDING','REJECTED','FAILED','CANCELLED','EXPIRED'].includes(request.status)){
+  return {error:`Payment status ${request.status} cannot be switched safely.`,status:request.status};
+ }
+ if(request.method===method&&['PENDING','CASH_PENDING','KHATA_PENDING'].includes(request.status)){
+  return {request,changed:false,notification:null,resolvedNotifications:[]};
+ }
+
+ await connection.query(
+  `INSERT INTO order_payment_method_history(
+    order_payment_request_id,session_id,previous_method,next_method,previous_status,
+    previous_reference,previous_customer_reference,previous_submitted_at,previous_cancelled_at,change_reason
+   ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+  [
+   request.id,request.session_id,request.method,method,request.status,request.reference,
+   request.customer_reference||null,request.submitted_at||null,request.cancelled_at||null,
+   request.method===method?'CUSTOMER_RETRY':'CUSTOMER_METHOD_SWITCH'
+  ]
+ );
+ const resolvedNotifications=await resolveStaffNotifications(connection,{
+  cafeId:Number(request.cafe_id),
+  orderPaymentRequestId:Number(request.id),
+  types:['ORDER_PAYMENT_REQUESTED']
+ });
+ const reference=crypto.randomUUID();
+ const nextStatus=method==='CASH'?'CASH_PENDING':method==='KHATA'?'KHATA_PENDING':'PENDING';
+ await connection.query(
+  `UPDATE order_payment_requests SET method=?,status=?,reference=?,customer_reference=NULL,
+   submitted_at=IF(?='CASH',NOW(),NULL),verified_by=NULL,verified_at=NULL,rejection_reason=NULL,
+   cancelled_at=NULL,late_payment_at=NULL,order_id=NULL,requested_at=NOW()
+   WHERE id=?`,
+  [method,nextStatus,reference,method,request.id]
+ );
+ const [[updated]]=await connection.query('SELECT * FROM order_payment_requests WHERE id=?',[request.id]);
+ let notification=null;
+ if(method==='CASH'||method==='KHATA'){
+  const items=parseOrderPaymentItems(updated.items);
+  notification=await createStaffNotification(connection,{
+   cafeId:Number(updated.cafe_id),
+   eventKey:`ORDER_PAYMENT:${updated.id}:${reference}`,
+   type:'ORDER_PAYMENT_REQUESTED',
+   sessionId:updated.session_id?Number(updated.session_id):null,
+   orderPaymentRequestId:Number(updated.id),
+   payload:{
+    order_payment_request_id:Number(updated.id),
+    order_number:updated.order_number,
+    session_id:updated.session_id?Number(updated.session_id):null,
+    table_name:table.table_name,
+    method,
+    payment_method:method,
+    status:nextStatus,
+    amount:Number(updated.amount),
+    total:Number(updated.amount),
+    items,
+    requested_at:new Date().toISOString()
+   }
+  });
+ }
+ return {request:updated,changed:true,notification,resolvedNotifications};
+}
+async function createVerifiedOrder(connection,request,actorId,estimatedMinutes=null,estimatedSeconds=0){
+ const noPaymentRequired=money(request.amount)===0;
+ const acceptImmediately=!noPaymentRequired&&estimatedMinutes!==null;
+ const estimatedDurationSeconds=Number(estimatedMinutes)*60+Number(estimatedSeconds);
+ if(acceptImmediately&&(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+   ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+   ||estimatedDurationSeconds<1||estimatedDurationSeconds>14400)){
+  throw new Error('Set a preparation duration from 1 second to 4 hours');
+ }
  const items=parseOrderPaymentItems(request.items);
- const totalPaise=items.reduce((sum,item)=>sum+(parsePaise(item.line_total)||0),0);
- const amountPaise=parsePaise(request.amount);
- if(totalPaise<0||amountPaise===null||totalPaise!==amountPaise)throw new Error('The saved payment amount does not match the order');
+ const billingSnapshot=parseBillingSnapshot(request.billing_snapshot);
+ if(!Number.isFinite(Number(request.amount))||Number(request.amount)<0){
+  throw new Error('The saved checkout amount is invalid');
+ }
+ if(Number(billingSnapshot.grand_total_paise)!==Math.round(Number(request.amount)*100)){
+  throw new Error('The saved checkout amount does not match its bill');
+ }
  const [existing]=await connection.query('SELECT id FROM orders WHERE client_request_id=? FOR UPDATE',[request.client_request_id]);
  if(existing.length)throw new Error('An order already exists for this payment request');
  const [[slip]]=await connection.query(
@@ -353,11 +512,10 @@ async function createVerifiedOrder(connection,request,actorId,estimatedMinutes){
  );
  const orderNumber=request.order_number||`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
  const [created]=await connection.query(
-  `INSERT INTO orders(session_id,order_number,slip_no,client_request_id,status,estimated_minutes,original_estimated_minutes,accepted_at,estimated_ready_at)
-   VALUES(?,?,?,?,'ACCEPTED',?,?,NOW(),TIMESTAMPADD(MINUTE,?,NOW()))`,
-  [request.session_id,orderNumber,slip.slip_no,request.client_request_id,estimatedMinutes,estimatedMinutes,estimatedMinutes]
+  `INSERT INTO orders(session_id,order_number,slip_no,client_request_id,status)
+   VALUES(?,?,?,?,'NEW')`,
+  [request.session_id,orderNumber,slip.slip_no,request.client_request_id]
  );
- await connection.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[request.session_id]);
  const itemIds=[...new Set(items.map(item=>Number(item.menu_item_id)).filter(Number.isSafeInteger))];
  const [availableItems]=itemIds.length
   ?await connection.query(`SELECT id FROM menu_items WHERE id IN (${itemIds.map(()=>'?').join(',')})`,itemIds)
@@ -365,13 +523,11 @@ async function createVerifiedOrder(connection,request,actorId,estimatedMinutes){
  const existingItemIds=new Set(availableItems.map(item=>Number(item.id)));
  for(const item of items){
   const quantity=Number(item.quantity);
-  const unitPricePaise=parsePaise(item.unit_price);
-  const lineTotalPaise=parsePaise(item.line_total);
-  if(!Number.isSafeInteger(quantity)||quantity<1||quantity>50||unitPricePaise===null||lineTotalPaise===null||lineTotalPaise!==unitPricePaise*quantity){
+  const unitPrice=money(item.unit_price);
+  const lineTotal=money(item.line_total);
+  if(!Number.isSafeInteger(quantity)||quantity<1||quantity>50||unitPrice<0||lineTotal!==money(unitPrice*quantity)){
    throw new Error('The saved order contains invalid item details');
   }
-  const unitPrice=unitPricePaise/100;
-  const lineTotal=lineTotalPaise/100;
   const menuItemId=existingItemIds.has(Number(item.menu_item_id))?Number(item.menu_item_id):null;
   await connection.query(
    'INSERT INTO order_items(order_id,menu_item_id,item_name,unit_price,quantity,line_total,category_name_snapshot) VALUES(?,?,?,?,?,?,?)',
@@ -380,140 +536,184 @@ async function createVerifiedOrder(connection,request,actorId,estimatedMinutes){
   );
  }
  await connection.query(
-  `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type,changed_by,new_estimated_minutes)
-   VALUES(?,'ORDER_ACCEPTED',NULL,'ACCEPTED','STAFF',?,?)`,
-  [created.insertId,actorId,estimatedMinutes]
+  `INSERT INTO order_status_history(order_id,action,old_status,new_status,actor_type,changed_by)
+   VALUES(?,'ORDER_CREATED',NULL,'NEW',?,?)`,
+  [created.insertId,noPaymentRequired?'CUSTOMER':'STAFF',noPaymentRequired?null:actorId]
  );
+ if(acceptImmediately){
+  await connection.query(
+    `UPDATE orders SET status='ACCEPTED',estimated_minutes=?,estimated_seconds=?,accepted_at=NOW(),
+    estimated_ready_at=TIMESTAMPADD(SECOND,?,NOW()),timer_paused_at=NULL,total_paused_seconds=0
+    WHERE id=? AND status='NEW'`,
+    [estimatedMinutes,estimatedSeconds,estimatedDurationSeconds,created.insertId]
+  );
+  await connection.query(
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type)
+    VALUES(?,'ORDER_ACCEPTED','NEW','ACCEPTED',?,'STAFF')`,
+   [created.insertId,actorId]
+  );
+  await connection.query(
+   'INSERT IGNORE INTO customer_order_experiences(order_id,session_id) VALUES(?,?)',
+   [created.insertId,request.session_id]
+  );
+ }
+ await saveCheckoutBillingSnapshot(connection,request,Number(request.session_id),Number(created.insertId));
  const [[billTotal]]=await connection.query(
-  `SELECT COALESCE(SUM(oi.line_total),0) subtotal
-   FROM orders o JOIN order_items oi ON oi.order_id=o.id
-   WHERE o.session_id=? AND o.status<>'CANCELLED'`,
+  `SELECT COALESCE(SUM(order_subtotal),0) subtotal,
+   COALESCE(SUM(COALESCE(order_grand_total,order_subtotal)),0) grand_total,
+   COALESCE(SUM(order_discount),0) discount
+   FROM (
+    SELECT o.id,SUM(oi.line_total) order_subtotal,
+     MAX(bos.grand_total_paise)/100 order_grand_total,
+     MAX(bos.discount_paise)/100 order_discount
+    FROM orders o JOIN order_items oi ON oi.order_id=o.id
+    LEFT JOIN billing_order_snapshots bos ON bos.order_id=o.id
+    WHERE o.session_id=? AND o.status<>'CANCELLED'
+    GROUP BY o.id
+   ) order_totals`,
   [request.session_id]
  );
  await connection.query(
-  `UPDATE bills SET subtotal=?,grand_total=?,
+  `UPDATE bills SET subtotal=?,discount=?,tax_amount=GREATEST(?-?+?,0),grand_total=?,
    amount_due=GREATEST(?-paid_amount,0),
    payment_status=CASE WHEN paid_amount>=? THEN 'PAID' WHEN paid_amount>0 THEN 'PARTIAL' ELSE 'UNPAID' END
    WHERE session_id=?`,
-  [billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,billTotal.subtotal,request.session_id]
+  [
+   billTotal.subtotal,billTotal.discount,billTotal.grand_total,billTotal.subtotal,billTotal.discount,
+   billTotal.grand_total,billTotal.grand_total,billTotal.grand_total,request.session_id
+  ]
  );
- return {orderId:Number(created.insertId),orderNumber,slipNo:Number(slip.slip_no),total};
+ return {orderId:Number(created.insertId),orderNumber,slipNo:Number(slip.slip_no),total:money(request.amount)};
 }
 async function getSessionClosureState(connection,sessionId){
  const [[session]]=await connection.query(
-  `SELECT s.id,s.table_id,s.session_code,s.status session_status,s.started_at,s.final_bill_requested_at,s.ended_at,
-   s.closed_at,s.closure_source,s.close_type,s.closure_reason,b.id bill_id,b.cafe_id,b.subtotal,b.tax_amount,b.discount,
-   b.grand_total,b.paid_amount,b.amount_due,b.payment_status,t.table_name
+  `SELECT s.id,s.session_code,s.status session_status,s.started_at,s.final_bill_requested_at,s.ended_at,
+   s.closure_source,s.closure_reason,s.final_bill_snapshot,b.id bill_id,b.cafe_id,b.subtotal,b.tax_amount,b.discount,
+   b.grand_total,b.paid_amount,b.amount_due,b.payment_status,t.table_name,
+   COALESCE((SELECT l.amount FROM customer_ledger l
+    WHERE l.cafe_id=b.cafe_id AND l.bill_id=b.id AND l.entry_type='BILL' LIMIT 1),0) khata_credit
    FROM customer_sessions s JOIN bills b ON b.session_id=s.id
    JOIN cafe_tables t ON t.id=s.table_id WHERE s.id=? FOR UPDATE`,
   [sessionId]
  );
  if(!session)return null;
- const [[counts]]=await connection.query(
-  `SELECT
-   (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
-   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')) pending_order_payments,
-   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND method='UPI' AND status IN ('PENDING','SUBMITTED','VERIFYING')) pending_order_upi,
-   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND method='CASH' AND status IN ('SUBMITTED','CASH_PENDING')) pending_order_cash,
-   (SELECT COUNT(*) FROM payment_requests p JOIN bills b ON b.session_id=p.session_id
-    WHERE p.session_id=? AND (p.status IN ('REQUESTED','PROOF_UPLOADED')
-     OR (p.status='AWAITING_METHOD' AND b.amount_due>0))) pending_payment_requests,
-   (SELECT COUNT(*) FROM payment_requests p
-    WHERE p.session_id=? AND p.method='UPI' AND p.status IN ('REQUESTED','PROOF_UPLOADED')) pending_final_upi,
-   (SELECT COUNT(*) FROM payment_requests p
-    WHERE p.session_id=? AND p.method='CASH' AND p.status IN ('REQUESTED','PROOF_UPLOADED')) pending_final_cash`,
-  [sessionId,sessionId,sessionId,sessionId,sessionId,sessionId,sessionId]
+ const [orders]=await connection.query(
+  `SELECT id,order_number,slip_no,status,cancel_reason FROM orders
+   WHERE session_id=? FOR UPDATE`,
+  [sessionId]
+ );
+ const pendingOrders=orders.filter(order=>!['SERVED','CANCELLED'].includes(order.status));
+ const cancelledOrdersMissingReasons=orders.filter(order=>
+  order.status==='CANCELLED'&&!String(order.cancel_reason||'').trim()
+ );
+ const [pendingOrderPayments]=await connection.query(
+  `SELECT id,order_number,method,status,amount FROM order_payment_requests
+   WHERE session_id=? AND amount>0 AND status IN (
+    'PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','FAILED','LATE_PAYMENT_REVIEW','EXPIRED')
+   FOR UPDATE`,
+  [sessionId]
+ );
+ const [pendingPaymentRequests]=await connection.query(
+  `SELECT pr.id,pr.method,pr.status,b.amount_due
+   FROM payment_requests pr JOIN bills b ON b.session_id=pr.session_id
+   WHERE pr.session_id=? AND b.grand_total>0 AND b.amount_due>0 AND (
+    pr.status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')
+    OR (pr.status='DUE' AND NOT EXISTS(
+     SELECT 1 FROM customer_ledger l
+     WHERE l.bill_id=b.id AND l.cafe_id=b.cafe_id AND l.entry_type='BILL'
+    ))
+   ) FOR UPDATE`,
+  [sessionId]
  );
  const readiness=getSessionClosureReadiness({
   sessionStatus:session.session_status,
-  pendingOrders:counts.pending_orders,
-  pendingOrderPayments:counts.pending_order_payments,
-  pendingPaymentRequests:counts.pending_payment_requests,
-  pendingUpiPayments:Number(counts.pending_order_upi)+Number(counts.pending_final_upi),
-  pendingCashPayments:Number(counts.pending_order_cash)+Number(counts.pending_final_cash),
+  finalBillRequestedAt:session.final_bill_requested_at
+   ||(session.session_status==='PAYMENT_REQUESTED'?session.started_at:null),
+  pendingOrders:pendingOrders.length,
+  pendingOrderPayments:pendingOrderPayments.length,
+  pendingPaymentRequests:pendingPaymentRequests.length,
+  cancelledOrdersMissingReasons:cancelledOrdersMissingReasons.length,
   grandTotal:session.grand_total,
   paidAmount:session.paid_amount,
-  amountDue:session.amount_due
+  amountDue:session.amount_due,
+  khataCredit:session.khata_credit
  });
- return {session,counts,readiness};
-}
-async function getHistoricalSessionSnapshot(connection,session,readiness){
- const [rows]=await connection.query(
-  `SELECT o.id order_id,o.order_number,o.slip_no,o.status,o.created_at,
-   oi.item_name,oi.quantity,oi.unit_price,oi.line_total
-   FROM orders o LEFT JOIN order_items oi ON oi.order_id=o.id
-   WHERE o.session_id=? ORDER BY o.id,oi.id`,
-  [session.id]
- );
- const orders=new Map();
- for(const row of rows){
-  if(!orders.has(Number(row.order_id))){
-   orders.set(Number(row.order_id),{
-    order_id:Number(row.order_id),
-    order_number:row.order_number,
-    slip_no:Number(row.slip_no),
-    status:row.status,
-    created_at:row.created_at,
-    items:[],
-    total:0
-   });
-  }
-  if(row.item_name){
-   const order=orders.get(Number(row.order_id));
-   const item={
-    item_name:row.item_name,
-    quantity:Number(row.quantity),
-    unit_price:Number(row.unit_price),
-    line_total:Number(row.line_total)
-   };
-   order.items.push(item);
-   order.total+=item.line_total;
-  }
+ const blockers=[];
+ if(session.session_status==='CLOSED'){
+  blockers.push({code:'SESSION_ALREADY_CLOSED',message:'This session is already closed.'});
  }
- const [payments]=await connection.query(
-  `SELECT id,payment_type,order_id,method,amount,reference,verified_by,verified_at
-   FROM payments WHERE session_id=? AND payment_type<>'KHATA' ORDER BY verified_at,id`,
-  [session.id]
- );
- return {
-  bill_id:Number(session.bill_id),
-  subtotal:Number(session.subtotal),
-  tax_amount:Number(session.tax_amount),
-  discount:Number(session.discount),
-  grand_total:Number(session.grand_total),
-  paid_amount:Number(session.paid_amount),
-  amount_due:Number(session.amount_due),
-  payment_status:session.payment_status,
-  pending_orders:readiness.pendingOrders,
-  pending_order_payments:readiness.pendingOrderPayments,
-  pending_payment_requests:readiness.pendingPaymentRequests,
-  orders:[...orders.values()],
-  payments:payments.map(payment=>({
-   id:Number(payment.id),
-   payment_type:payment.payment_type,
-   order_id:payment.order_id===null?null:Number(payment.order_id),
-   method:payment.method,
-   amount:Number(payment.amount),
-   reference:payment.reference,
-   verified_by:Number(payment.verified_by),
-   verified_at:payment.verified_at
-  }))
- };
+ if(pendingOrders.length){
+  blockers.push({
+   code:'ORDERS_NOT_SERVED',
+   count:pendingOrders.length,
+   order_ids:pendingOrders.map(order=>Number(order.id)),
+   message:`${pendingOrders.length} order${pendingOrders.length===1?' is':'s are'} not served yet.`
+  });
+ }
+ if(cancelledOrdersMissingReasons.length){
+  blockers.push({
+   code:'CANCEL_REASON_MISSING',
+   count:cancelledOrdersMissingReasons.length,
+   order_ids:cancelledOrdersMissingReasons.map(order=>Number(order.id)),
+   message:`${cancelledOrdersMissingReasons.length} cancelled order${cancelledOrdersMissingReasons.length===1?' has':'s have'} no recorded reason.`
+  });
+ }
+ const orderPaymentsByMethod=new Map();
+ for(const payment of pendingOrderPayments){
+  const method=String(payment.method||'OTHER').toUpperCase();
+  const current=orderPaymentsByMethod.get(method)||{count:0,amount:0};
+  current.count+=1;
+  current.amount+=Number(payment.amount||0);
+  orderPaymentsByMethod.set(method,current);
+ }
+ for(const [method,payment] of orderPaymentsByMethod){
+  const plural=payment.count===1?'':'s';
+  const message=method==='CASH'
+   ?`₹${payment.amount.toFixed(2)} cash payment${plural} ${payment.count===1?'is':'are'} awaiting confirmation.`
+   :method==='UPI'
+    ?`${payment.count} UPI payment${plural} ${payment.count===1?'is':'are'} awaiting verification.`
+    :`${payment.count} ${method} order payment${plural} need${payment.count===1?'s':''} resolution.`;
+  blockers.push({code:`${method}_PAYMENT_PENDING`,method,count:payment.count,amount:payment.amount,message});
+ }
+ for(const payment of pendingPaymentRequests){
+  const amount=Number(payment.amount_due||0);
+  const method=String(payment.method||'').toUpperCase();
+  const message=method==='CASH'
+   ?`₹${amount.toFixed(2)} cash payment is awaiting confirmation.`
+   :method==='UPI'
+    ?`₹${amount.toFixed(2)} UPI payment is awaiting verification.`
+    :`Choose a payment method for the final bill of ₹${amount.toFixed(2)}.`;
+  blockers.push({code:'FINAL_PAYMENT_PENDING',payment_id:Number(payment.id),method:method||null,amount,message});
+ }
+ if(readiness.outstandingBalance>0){
+  blockers.push({
+   code:'OUTSTANDING_BALANCE',
+   amount:readiness.outstandingBalance,
+   message:`Outstanding balance is ₹${readiness.outstandingBalance.toFixed(2)}.`
+  });
+ }
+ return {session,readiness,blockers};
 }
-async function closeSessionManually(connection,sessionId,closedBy){
- const [[sessionRef]]=await connection.query(
-  'SELECT table_id FROM customer_sessions WHERE id=?',
+async function closeSessionIfEligible(connection,sessionId,{source='AUTO',closedBy=null,reason=null,allowAutoClose=false}={}){
+ const [[currentSession]]=await connection.query(
+  'SELECT status FROM customer_sessions WHERE id=? FOR UPDATE',
   [sessionId]
  );
- if(!sessionRef)return {closed:false,notFound:true};
- await connection.query('SELECT id FROM cafe_tables WHERE id=? FOR UPDATE',[sessionRef.table_id]);
- await connection.query('SELECT id FROM customer_sessions WHERE id=? FOR UPDATE',[sessionId]);
+ if(!currentSession)return {closed:false,notFound:true};
+ if(currentSession.status==='CLOSED'){
+  return {
+   closed:false,duplicate:true,alreadyClosed:true,
+   readiness:getSessionClosureReadiness({sessionStatus:'CLOSED'})
+  };
+ }
+ const finalBill=await prepareFinalBill(connection,sessionId);
  const state=await getSessionClosureState(connection,sessionId);
  if(!state)return {closed:false,notFound:true};
- if(state.session.session_status==='CLOSED'){
-  return {closed:false,duplicate:true,sessionId:Number(sessionId),readiness:state.readiness};
- }
- if(!state.readiness.eligible)return {closed:false,readiness:state.readiness};
+ const canClose=source==='AUTO'
+  ?allowAutoClose&&state.readiness.autoCloseEligible
+  :state.readiness.eligible;
+ if(!canClose)return {closed:false,readiness:state.readiness,blockers:state.blockers};
+ state.session.final_bill_snapshot=await createFinalInvoiceSnapshot(connection,sessionId,finalBill);
  const zeroAmountEligible=state.readiness.zeroAmountEligible;
  if(zeroAmountEligible){
   await connection.query(
@@ -523,23 +723,47 @@ async function closeSessionManually(connection,sessionId,closedBy){
   state.session.payment_status='NOT_REQUIRED';
   state.session.amount_due=0;
  }
- const billSnapshot=await getHistoricalSessionSnapshot(connection,state.session,state.readiness);
- if(zeroAmountEligible)billSnapshot.payment_status='NOT_REQUIRED';
+ let savedInvoice=state.session.final_bill_snapshot;
+ if(typeof savedInvoice==='string')savedInvoice=JSON.parse(savedInvoice);
+ const [[paymentTotals]]=await connection.query(
+  `SELECT
+   COALESCE(SUM(CASE WHEN method='CASH' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) cash_received,
+   COALESCE(SUM(CASE WHEN method='UPI' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) upi_verified
+   FROM payments WHERE session_id=?`,
+  [sessionId]
+ );
+ const billSnapshot={
+  ...(savedInvoice||{}),
+  bill_id:Number(state.session.bill_id),
+  subtotal:Number(state.session.subtotal),
+  tax_amount:Number(state.session.tax_amount),
+  discount:Number(state.session.discount),
+  grand_total:Number(state.session.grand_total),
+  paid_amount:Number(state.session.paid_amount),
+  amount_due:state.readiness.outstandingBalance,
+  khata_credit:state.readiness.khataCredit,
+  payment_status:state.session.payment_status,
+  payment_summary:{
+   ...(savedInvoice?.payment_summary||{}),
+   payment_status:state.session.payment_status,
+   cash_received:Number(paymentTotals.cash_received||0),
+   upi_verified:Number(paymentTotals.upi_verified||0),
+   khata_credit:state.readiness.khataCredit,
+   outstanding_balance:state.readiness.outstandingBalance
+  },
+  pending_orders:state.readiness.pendingOrders,
+  pending_order_payments:state.readiness.pendingOrderPayments,
+  pending_payment_requests:state.readiness.pendingPaymentRequests
+ };
  const closureReason=zeroAmountEligible
   ?'ZERO_AMOUNT_SESSION'
-  :'ADMIN_MANUAL';
+  :String(reason||'').trim().slice(0,255)||(source==='AUTO'?'All orders and payments are settled.':null);
  const [updated]=await connection.query(
-  `UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_at=NOW(),closed_by=?,
-   closure_source='ADMIN',close_type='ADMIN_MANUAL',closure_reason=?,final_bill_snapshot=?
-   WHERE id=? AND status<>'CLOSED'`,
-  [closedBy,closureReason,JSON.stringify(billSnapshot),sessionId]
+  `UPDATE customer_sessions SET status='CLOSED',ended_at=NOW(),closed_by=?,closure_source=?,
+   closure_reason=?,close_type=?,final_bill_snapshot=? WHERE id=? AND status<>'CLOSED'`,
+  [closedBy,source,closureReason,zeroAmountEligible?'ZERO_AMOUNT':source==='SUPER_ADMIN'?'SUPER_ADMIN_FORCE':'ADMIN_MANUAL',JSON.stringify(billSnapshot),sessionId]
  );
  if(!updated.affectedRows)return {closed:false,duplicate:true,readiness:state.readiness};
- await connection.query(
-  `INSERT INTO session_closure_audit(session_id,table_id,cafe_id,admin_id,close_type,final_bill_snapshot)
-   VALUES(?,?,?,?,'ADMIN_MANUAL',?)`,
-  [sessionId,state.session.table_id,state.session.cafe_id,closedBy,JSON.stringify(billSnapshot)]
- );
  const notifications=await resolveStaffNotifications(connection,{
   cafeId:Number(state.session.cafe_id),
   sessionId:Number(sessionId),
@@ -552,7 +776,7 @@ async function closeSessionManually(connection,sessionId,closedBy){
   sessionCode:state.session.session_code,
   cafeId:Number(state.session.cafe_id),
   tableName:state.session.table_name,
-  closeType:'ADMIN_MANUAL',
+  closureSource:source,
   notifications
  };
 }
@@ -562,8 +786,7 @@ function publishSessionClosure(closure){
  const payload={
   session_id:closure.sessionId,
   table_name:closure.tableName,
-  status:'CLOSED',
-  close_type:closure.closeType
+  closure_source:closure.closureSource
  };
  io.to(`staff:${closure.cafeId}`).emit('session:ended',payload);
  io.to(`customer-session:${closure.sessionId}`).emit('session:ended',payload);
@@ -666,7 +889,7 @@ const publicUser = user => ({id:user.id,name:user.name,email:user.email,role:use
 
 async function configuredGstRate(executor){
  const [[setting]]=await executor.query("SELECT setting_value FROM cafe_settings WHERE setting_key='preferences_system'");
- if(!setting)return 5;
+ if(!setting)return 0;
  let preferences;
  try{preferences=JSON.parse(setting.setting_value)}catch{throw new Error('Saved tax settings are invalid');}
  const rate=Number(preferences.gstRate??5);
@@ -675,20 +898,181 @@ async function configuredGstRate(executor){
 }
 
 async function prepareFinalBill(connection,sessionId){
- const [[bill]]=await connection.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[sessionId]);
+ const [[bill]]=await connection.query(
+  `SELECT b.*,s.final_bill_requested_at FROM bills b
+   JOIN customer_sessions s ON s.id=b.session_id WHERE b.session_id=? FOR UPDATE`,
+  [sessionId]
+ );
  if(!bill)throw new Error('Bill not found for this session');
+ if(bill.final_bill_requested_at)return bill;
+ const [[orderCounts]]=await connection.query(
+  "SELECT COUNT(*) order_count FROM orders WHERE session_id=? AND status<>'CANCELLED'",
+  [sessionId]
+ );
+ const [orderSnapshots]=await connection.query(
+  `SELECT bos.subtotal_paise,bos.discount_paise,bos.taxable_paise,bos.tax_components,
+   bos.additional_charges_paise,bos.rounding_paise,bos.grand_total_paise
+   FROM orders o
+   JOIN order_payment_requests opr ON opr.order_id=o.id AND opr.status IN ('VERIFIED','RECEIVED','NO_PAYMENT_REQUIRED')
+   JOIN billing_order_snapshots bos ON bos.order_payment_request_id=opr.id
+   WHERE o.session_id=? AND o.status<>'CANCELLED'`,
+  [sessionId]
+ );
+ if(Number(orderCounts.order_count)>0&&orderSnapshots.length===Number(orderCounts.order_count)){
+  const totals=aggregateBillSnapshots(orderSnapshots);
+  const subtotal=money(totals.subtotal_paise/100);
+  const discount=money(totals.discount_paise/100);
+  const tax=money(totals.tax_paise/100);
+  const total=money(totals.grand_total_paise/100);
+  const amountDue=money(Math.max(0,total-Number(bill.paid_amount||0)));
+  const paymentStatus=total===0?'NOT_REQUIRED':Number(bill.paid_amount||0)>=total?'PAID':Number(bill.paid_amount||0)>0?'PARTIAL':'UNPAID';
+  await connection.query(
+   `UPDATE bills SET subtotal=?,tax_amount=?,discount=?,grand_total=?,amount_due=?,
+    payment_status=? WHERE session_id=?`,
+   [subtotal,tax,discount,total,amountDue,paymentStatus,sessionId]
+  );
+  return{
+   ...bill,subtotal,tax_amount:tax,discount,grand_total:total,amount_due:amountDue,
+   payment_status:paymentStatus,
+   invoice_totals:{
+    taxable_amount:money(totals.taxable_paise/100),
+    tax_components:totals.tax_components.map(component=>({name:component.name,amount:money(component.amount_paise/100)})),
+    additional_charges:money(totals.additional_charges_paise/100),
+    rounding:money(totals.rounding_paise/100)
+   }
+  };
+ }
  const gstRate=await configuredGstRate(connection);
  const subtotal=Number(bill.subtotal),discount=Number(bill.discount||0);
  const tax=money(subtotal*gstRate/100),total=money(Math.max(0,subtotal+tax-discount));
  const amountDue=money(Math.max(0,total-Number(bill.paid_amount||0)));
- const paymentStatus=Number(bill.paid_amount||0)>=total?'PAID':Number(bill.paid_amount||0)>0?'PARTIAL':'UNPAID';
+ const paymentStatus=total===0?'NOT_REQUIRED':Number(bill.paid_amount||0)>=total?'PAID':Number(bill.paid_amount||0)>0?'PARTIAL':'UNPAID';
  await connection.query(
   `UPDATE bills SET tax_amount=?,grand_total=?,amount_due=GREATEST(?-paid_amount,0),
    payment_status=CASE WHEN paid_amount>=? THEN 'PAID' WHEN paid_amount>0 THEN 'PARTIAL' ELSE 'UNPAID' END
    WHERE session_id=?`,
   [tax,total,total,total,sessionId]
  );
- return {...bill,subtotal,tax_amount:tax,discount,grand_total:total,amount_due:amountDue,payment_status:paymentStatus};
+ return {
+  ...bill,subtotal,tax_amount:tax,discount,grand_total:total,amount_due:amountDue,payment_status:paymentStatus,
+  invoice_totals:{
+   taxable_amount:money(Math.max(0,subtotal-discount)),
+   tax_components:tax?[{name:'GST',amount:tax}]:[],
+   additional_charges:0,
+   rounding:0
+  }
+ };
+}
+
+async function createFinalInvoiceSnapshot(connection,sessionId,bill){
+ const [[session]]=await connection.query(
+  `SELECT s.id,s.session_code,s.started_at,s.final_bill_requested_at,s.final_bill_snapshot,
+   t.table_name,t.cafe_id,b.id bill_id,b.customer_id,c.customer_name,c.mobile
+   FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id
+   JOIN bills b ON b.session_id=s.id
+   LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
+   WHERE s.id=? FOR UPDATE`,
+  [sessionId]
+ );
+ if(!session)throw new Error('Could not load the session details for its invoice');
+ let existing=session.final_bill_snapshot;
+ if(typeof existing==='string')existing=JSON.parse(existing);
+ if(existing?.invoice_number&&Array.isArray(existing.items))return existing;
+ const [[latestConfig]]=await connection.query(
+  'SELECT id,config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',
+  [session.cafe_id]
+ );
+ const savedConfig=latestConfig
+  ?(typeof latestConfig.config==='string'?JSON.parse(latestConfig.config):latestConfig.config)
+  :{};
+ const prefix=String(savedConfig.invoice_prefix||'TH11').trim().slice(0,20)||'TH11';
+ const createdAt=session.final_bill_requested_at||new Date();
+ const issuedAt=new Date(createdAt);
+ const year=issuedAt.getFullYear();
+ const fiscalStart=issuedAt.getMonth()>=3?year:year-1;
+ const fiscalYear=`${fiscalStart}-${String(fiscalStart+1).slice(-2)}`;
+ await connection.query(
+  `INSERT IGNORE INTO invoice_sequences(cafe_id,prefix,fiscal_year,next_number)
+   VALUES(?,?,?,1)`,
+  [session.cafe_id,prefix,fiscalYear]
+ );
+ const [[sequence]]=await connection.query(
+  'SELECT next_number FROM invoice_sequences WHERE cafe_id=? AND prefix=? AND fiscal_year=? FOR UPDATE',
+  [session.cafe_id,prefix,fiscalYear]
+ );
+ const sequenceNumber=Number(sequence.next_number);
+ await connection.query(
+  'UPDATE invoice_sequences SET next_number=? WHERE cafe_id=? AND prefix=? AND fiscal_year=?',
+  [sequenceNumber+1,session.cafe_id,prefix,fiscalYear]
+ );
+ const [itemRows]=await connection.query(
+  `SELECT o.id order_id,o.order_number,o.slip_no,o.created_at order_created_at,
+   oi.id item_id,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   FROM orders o JOIN order_items oi ON oi.order_id=o.id
+   WHERE o.session_id=? AND o.status<>'CANCELLED' ORDER BY o.id,oi.id`,
+  [sessionId]
+ );
+ const [paymentRows]=await connection.query(
+  `SELECT method,COALESCE(SUM(amount),0) amount FROM payments
+   WHERE session_id=? AND payment_type IN ('ORDER','SESSION') GROUP BY method`,
+  [sessionId]
+ );
+ const paymentAmounts=Object.fromEntries(paymentRows.map(row=>[row.method,Number(row.amount)]));
+ const [[khata]]=await connection.query(
+  `SELECT COALESCE(SUM(amount),0) amount FROM customer_ledger
+   WHERE cafe_id=? AND bill_id=? AND entry_type='BILL'`,
+  [session.cafe_id,session.bill_id]
+ );
+ const items=itemRows.map(item=>({
+  order_id:Number(item.order_id),
+  order_number:item.order_number||item.slip_no,
+  item_name:item.item_name,
+  quantity:Number(item.quantity),
+  unit_price:Number(item.unit_price),
+  line_total:Number(item.line_total)
+ }));
+ const invoiceSnapshot={
+  version:1,
+  invoice_number:`${prefix}-${fiscalYear}-${String(sequenceNumber).padStart(6,'0')}`,
+  created_at:issuedAt.toISOString(),
+  config:{
+   cafe_name:savedConfig.cafe_name||'The Elevene 11 Cafe',
+   billing_address:savedConfig.billing_address||'',
+   gstin:savedConfig.gstin||'',
+   phone:savedConfig.phone||savedConfig.mobile||'',
+   currency:savedConfig.currency||'INR',
+   invoice_prefix:prefix,
+   bill_footer:savedConfig.bill_footer||'Thank you for visiting!',
+   invoice_notes:savedConfig.invoice_notes||''
+  },
+  config_version_id:latestConfig?Number(latestConfig.id):null,
+  table:{name:session.table_name},
+  session:{id:Number(session.id),code:session.session_code,started_at:session.started_at},
+  customer:{name:session.customer_name||'Walk-in Customer',mobile:session.mobile||''},
+  items,
+  subtotal:Number(bill.subtotal),
+  discount:Number(bill.discount),
+  taxable_amount:Number(bill.invoice_totals?.taxable_amount
+   ??Math.max(0,Number(bill.subtotal)-Number(bill.discount))),
+  tax_components:bill.invoice_totals?.tax_components
+   ||(Number(bill.tax_amount)>0?[{name:'GST',amount:Number(bill.tax_amount)}]:[]),
+  additional_charges:Number(bill.invoice_totals?.additional_charges||0),
+  rounding:Number(bill.invoice_totals?.rounding||0),
+  grand_total:Number(bill.grand_total),
+  payment_summary:{
+   payment_method:null,
+   payment_status:bill.payment_status,
+   cash_received:paymentAmounts.CASH||0,
+   upi_verified:paymentAmounts.UPI||0,
+   khata_credit:Number(khata.amount||0),
+   outstanding_balance:Number(bill.amount_due)
+  }
+ };
+ await connection.query(
+  'UPDATE customer_sessions SET final_bill_snapshot=? WHERE id=?',
+  [JSON.stringify(invoiceSnapshot),sessionId]
+ );
+ return invoiceSnapshot;
 }
 
 async function writeSecurityEvent(executor,req,userId,eventType){
@@ -997,12 +1381,7 @@ app.get('/health',(_req,res)=>{
  res.status(200).json({ok:true,brand:'The Elevene 11 Cafe'});
 });
 
-app.get('/api/health',(_req,res)=>{
- res.set('Cache-Control','no-store');
- res.status(200).json({ok:true,brand:'The Elevene 11 Cafe'});
-});
-
-app.get('/api/health/ready',async(_,res)=>{
+app.get('/api/health',async(_,res)=>{
  try{
   await pool.query('SELECT id FROM users LIMIT 1');
   res.json({ok:true,brand:'The Elevene 11 Cafe',database:'connected'});
@@ -1529,13 +1908,63 @@ app.patch('/api/users/:id',...admin,async(req,res)=>{
 });
 
 // Tables and QR
-app.get('/api/tables',...staff,async(_,res)=>{
- const [rows]=await pool.query(`SELECT t.id,t.table_name,t.area,t.qr_token,t.active,s.id session_id,s.status session_status,s.started_at session_started_at,s.last_activity_at,
+app.get('/api/tables',...staff,async(req,res)=>{
+ const [rows]=await pool.query(`SELECT t.id,t.table_name,t.area,t.qr_token,t.active,s.id session_id,s.status session_status,s.started_at session_started_at,
  s.final_bill_requested_at,
- (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING')) pending_payment_count,
- COALESCE(b.grand_total,0) grand_total,COALESCE(b.payment_status,'UNPAID') payment_status
- FROM cafe_tables t LEFT JOIN customer_sessions s ON s.table_id=t.id AND s.status<>'CLOSED'
- LEFT JOIN bills b ON b.session_id=s.id ORDER BY t.id`);
+ COALESCE(b.grand_total,0) grand_total,COALESCE(b.payment_status,'UNPAID') payment_status,
+ (SELECT COUNT(*) FROM order_payment_requests opr
+  WHERE opr.table_id=t.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','LATE_PAYMENT_REVIEW')) pending_order_payments,
+ (SELECT COUNT(*) FROM orders pending_order JOIN customer_sessions pending_session ON pending_session.id=pending_order.session_id
+  WHERE pending_session.table_id=t.id AND pending_session.status<>'CLOSED' AND pending_order.status='NEW') new_orders,
+ (SELECT COUNT(*) FROM orders accepted_order JOIN customer_sessions accepted_session ON accepted_session.id=accepted_order.session_id
+  WHERE accepted_session.table_id=t.id AND accepted_session.status<>'CLOSED'
+   AND accepted_order.status IN ('ACCEPTED','PREPARING','READY')) accepted_orders
+ ,(SELECT COUNT(*) FROM orders table_order JOIN customer_sessions table_order_session ON table_order_session.id=table_order.session_id
+  WHERE table_order_session.table_id=t.id AND table_order_session.status<>'CLOSED' AND table_order.status<>'CANCELLED') order_count,
+ UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms,
+ timer_order.id timer_order_id,timer_order.status timer_order_status,
+ timer_order.estimated_minutes timer_order_estimated_minutes,
+ timer_order.estimated_seconds timer_order_estimated_seconds,
+ timer_order.accepted_at timer_order_accepted_at,
+ timer_order.estimated_ready_at timer_order_estimated_ready_at,
+ timer_order.timer_paused_at timer_order_timer_paused_at,
+ timer_order.total_paused_seconds timer_order_total_paused_seconds,
+ UNIX_TIMESTAMP(timer_order.accepted_at)*1000 timer_order_accepted_at_ms,
+ UNIX_TIMESTAMP(timer_order.estimated_ready_at)*1000 timer_order_estimated_ready_at_ms,
+ UNIX_TIMESTAMP(timer_order.timer_paused_at)*1000 timer_order_timer_paused_at_ms
+ FROM cafe_tables t LEFT JOIN customer_sessions s ON s.id=(
+  SELECT current_session.id FROM customer_sessions current_session
+  WHERE current_session.table_id=t.id AND current_session.status<>'CLOSED'
+  ORDER BY current_session.started_at DESC,current_session.id DESC LIMIT 1
+ )
+ LEFT JOIN bills b ON b.session_id=s.id
+ LEFT JOIN orders timer_order ON timer_order.id=(
+  SELECT active_order.id FROM orders active_order
+  JOIN customer_sessions active_order_session ON active_order_session.id=active_order.session_id
+  WHERE active_order_session.table_id=t.id AND active_order_session.status<>'CLOSED'
+   AND active_order.status IN ('ACCEPTED','PREPARING','READY')
+  ORDER BY active_order.id DESC LIMIT 1
+ )
+ WHERE t.cafe_id=? AND t.active=1 ORDER BY t.id`,[req.user.cafe_id]);
+ for(const row of rows){
+  row.server_now_ms=Number(row.server_now_ms||0);
+  row.order_count=Number(row.order_count||0);
+  row.timer_order_id=row.timer_order_id?Number(row.timer_order_id):null;
+  if(row.timer_order_id){
+   row.timer_order={
+    id:row.timer_order_id,status:row.timer_order_status,
+    estimated_minutes:row.timer_order_estimated_minutes===null?null:Number(row.timer_order_estimated_minutes),
+    estimated_seconds:Number(row.timer_order_estimated_seconds||0),
+    accepted_at_ms:Number(row.timer_order_accepted_at_ms||0),
+    estimated_ready_at_ms:Number(row.timer_order_estimated_ready_at_ms||0),
+    timer_paused_at_ms:Number(row.timer_order_timer_paused_at_ms||0),
+    timer_paused:Boolean(row.timer_order_timer_paused_at_ms),
+    total_paused_seconds:Number(row.timer_order_total_paused_seconds||0),
+    server_now_ms:row.server_now_ms
+   };
+   Object.assign(row.timer_order,computeOrderProgress(row.timer_order,row.server_now_ms,orderProgressMilestones));
+  }
+ }
  res.json(rows);
 });
 app.post('/api/tables',...staff,async(req,res)=>{
@@ -1545,10 +1974,74 @@ app.post('/api/tables',...staff,async(req,res)=>{
  try {const token=crypto.randomBytes(24).toString('hex');const [r]=await pool.query('INSERT INTO cafe_tables(cafe_id,table_name,area,qr_token) VALUES(?,?,?,?)',[req.user.cafe_id,name,area,token]);res.status(201).json({id:r.insertId,table_name:name,area,qr_token:token});}
  catch(e){if(e.code==='ER_DUP_ENTRY')return res.status(409).json({error:'A table with that name already exists'});console.error('Table creation failed:',e);return res.status(500).json({error:'Could not create table'});}
 });
-app.delete('/api/tables/:id',...staff,async(req,res)=>{
- const [active]=await pool.query("SELECT id FROM customer_sessions WHERE table_id=? AND status<>'CLOSED'",[req.params.id]);
- if(active.length)return res.status(409).json({error:'End the active session before deactivating this table'});
- await pool.query('UPDATE cafe_tables SET active=0 WHERE id=?',[req.params.id]);res.json({ok:true});
+app.patch('/api/tables/:id',...admin,async(req,res)=>{
+ const tableId=Number(req.params.id),name=String(req.body?.table_name||'').trim();
+ if(!Number.isSafeInteger(tableId)||tableId<1)return res.status(400).json({error:'Invalid table ID'});
+ if(!name||name.length>60)return res.status(400).json({error:'Table name is required and must be 60 characters or fewer'});
+ try{
+  const [updated]=await pool.query(
+   'UPDATE cafe_tables SET table_name=? WHERE id=? AND cafe_id=? AND active=1',
+   [name,tableId,req.user.cafe_id]
+  );
+  if(!updated.affectedRows){
+   const [[existing]]=await pool.query('SELECT id FROM cafe_tables WHERE id=? AND cafe_id=? AND active=1',[tableId,req.user.cafe_id]);
+   if(!existing)return res.status(404).json({error:'Table not found'});
+  }
+  res.json({ok:true,table_name:name});
+ }catch(error){
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'A table with that name already exists'});
+  console.error('Table rename failed:',error);
+  res.status(500).json({error:'Could not rename this table'});
+ }
+});
+app.delete('/api/tables/:id',...admin,async(req,res)=>{
+ const tableId=Number(req.params.id);
+ if(!Number.isSafeInteger(tableId)||tableId<1)return res.status(400).json({error:'Invalid table ID'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[table]]=await conn.query(
+   'SELECT id FROM cafe_tables WHERE id=? AND cafe_id=? AND active=1 FOR UPDATE',
+   [tableId,req.user.cafe_id]
+  );
+  if(!table){await conn.rollback();transaction=false;return res.status(404).json({error:'Table not found'});}
+  const [[work]]=await conn.query(
+   `SELECT
+    (SELECT COUNT(*) FROM customer_sessions WHERE table_id=? AND status<>'CLOSED') active_sessions,
+    (SELECT COUNT(*) FROM orders o JOIN customer_sessions s ON s.id=o.session_id
+     WHERE s.table_id=? AND s.status<>'CLOSED' AND o.status IN ('NEW','ACCEPTED','PREPARING','READY')) active_orders,
+    (SELECT COUNT(*) FROM order_payment_requests opr
+     WHERE opr.table_id=?
+      AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','LATE_PAYMENT_REVIEW')) pending_order_payments,
+    (SELECT COUNT(*) FROM payment_requests pr JOIN customer_sessions s ON s.id=pr.session_id
+     WHERE s.table_id=? AND s.status<>'CLOSED'
+      AND pr.status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')) pending_final_payments,
+    (SELECT COUNT(*) FROM bills b JOIN customer_sessions s ON s.id=b.session_id
+     LEFT JOIN (SELECT bill_id,SUM(amount) credit FROM customer_ledger WHERE entry_type='BILL' GROUP BY bill_id) khata
+      ON khata.bill_id=b.id
+     WHERE s.table_id=? AND GREATEST(b.amount_due-COALESCE(khata.credit,0),0)>0) outstanding_bills`,
+   [tableId,tableId,tableId,tableId,tableId]
+  );
+  if(Number(work.active_sessions)||Number(work.active_orders)||Number(work.pending_order_payments)
+    ||Number(work.pending_final_payments)||Number(work.outstanding_bills)){
+   await conn.rollback();transaction=false;
+   const reasons=[];
+   if(Number(work.active_sessions))reasons.push('an active session');
+   if(Number(work.active_orders))reasons.push(`${work.active_orders} unresolved order(s)`);
+   if(Number(work.pending_order_payments))reasons.push(`${work.pending_order_payments} pending order payment(s)`);
+   if(Number(work.pending_final_payments))reasons.push(`${work.pending_final_payments} pending final payment(s)`);
+   if(Number(work.outstanding_bills))reasons.push('an outstanding balance');
+   return res.status(409).json({error:`This table cannot be archived while it has ${reasons.join(', ')}.`});
+  }
+  await conn.query('UPDATE cafe_tables SET active=0 WHERE id=? AND cafe_id=?',[tableId,req.user.cafe_id]);
+  await conn.commit();transaction=false;
+  res.json({ok:true,archived:true});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Table archive rollback failed:',rollbackError)}}
+  console.error('Table archive failed:',error);
+  res.status(500).json({error:'Could not archive this table'});
+ }finally{conn.release();}
 });
 app.get('/api/tables/:id/qr',...staff,async(req,res)=>{
  const [r]=await pool.query('SELECT qr_token FROM cafe_tables WHERE id=? AND active=1',[req.params.id]);
@@ -1558,61 +2051,214 @@ app.get('/api/tables/:id/qr',...staff,async(req,res)=>{
  res.json({url,qr:await QRCode.toDataURL(url,{width:420,margin:2})});
 });
 
-// Public menu & table QR. Scanning joins the table's current active session or starts one.
+// Public menu & table QR. A session is created only after an order is confirmed.
 app.get('/api/customer/:token',async(req,res)=>{
  const conn=await pool.getConnection();
  try{
   await conn.beginTransaction();
   const [t]=await conn.query('SELECT id,table_name,area,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1 FOR UPDATE',[req.params.token]);
   if(!t.length){await conn.rollback();return res.status(404).json({error:'Invalid table QR'});}
-  let [s]=await conn.query("SELECT * FROM customer_sessions WHERE table_id=? AND status<>'CLOSED' FOR UPDATE",[t[0].id]);
-  let session=s[0];
-  if(!session){const code=crypto.randomUUID();const [ins]=await conn.query("INSERT INTO customer_sessions(table_id,session_code,status) VALUES(?,?,'ACTIVE')",[t[0].id,code]);session={id:ins.insertId,session_code:code,status:'ACTIVE'};await conn.query('INSERT INTO bills(session_id) VALUES(?)',[session.id]);}
+  const [sessions]=await conn.query(
+   `SELECT s.* FROM customer_sessions s
+    WHERE s.table_id=? AND s.status<>'CLOSED'
+     AND (
+      s.final_bill_requested_at IS NOT NULL
+      OR EXISTS(SELECT 1 FROM orders o WHERE o.session_id=s.id)
+      OR EXISTS(SELECT 1 FROM order_payment_requests p WHERE p.session_id=s.id
+       AND p.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING'))
+      OR EXISTS(SELECT 1 FROM bills b WHERE b.session_id=s.id AND (b.paid_amount>0 OR b.customer_id IS NOT NULL))
+     )
+    ORDER BY s.started_at DESC,s.id DESC LIMIT 1 FOR UPDATE`,
+   [t[0].id]
+  );
+  const session=sessions[0]||null;
+  if(typeof session?.final_bill_snapshot==='string')session.final_bill_snapshot=JSON.parse(session.final_bill_snapshot);
   await conn.commit();
-  const [itemResult,billResult,upiConfig,requestResult]=await Promise.all([
+  const clientToken=String(req.query.client_token||'');
+  const [itemResult,billResult,upiConfig,requestResult,billingConfigResult,checkoutPaymentResult]=await Promise.all([
    pool.query(`SELECT m.id,m.name,m.description,m.price,m.image_url,c.name category
     FROM menu_items m LEFT JOIN menu_categories c ON c.id=m.category_id WHERE m.available=1 ORDER BY c.name,m.name`),
-   pool.query('SELECT * FROM bills WHERE session_id=?',[session.id]),
+   session
+    ?pool.query('SELECT * FROM bills WHERE session_id=?',[session.id])
+    :Promise.resolve([[]]),
    getCafeUpiConfig(pool,t[0].cafe_id),
-   pool.query('SELECT * FROM payment_requests WHERE session_id=?',[session.id])
+   session
+    ?pool.query('SELECT * FROM payment_requests WHERE session_id=?',[session.id])
+    :Promise.resolve([[]]),
+   pool.query('SELECT config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',[t[0].cafe_id]),
+   /^[0-9a-f-]{36}$/i.test(clientToken)
+    ?pool.query(
+      `SELECT * FROM order_payment_requests WHERE table_id=? AND client_token=?
+       ORDER BY created_at DESC,id DESC LIMIT 1`,
+      [t[0].id,clientToken]
+     )
+    :Promise.resolve([[]])
   ]);
-  const [items]=itemResult,[bill]=billResult,[request]=requestResult;
+  const [items]=itemResult,[billRows]=billResult,[requestRows]=requestResult,[billingConfigRows]=billingConfigResult,[checkoutPaymentRows]=checkoutPaymentResult;
+  const bill=billRows[0]||{
+   id:null,cafe_id:Number(t[0].cafe_id),session_id:null,subtotal:0,tax_amount:0,discount:0,
+   grand_total:0,payment_status:'UNPAID',payment_method:null,paid_amount:0,amount_due:0,paid_at:null
+  };
+  const request=requestRows[0]||null;
+  const billingConfigRow=billingConfigRows[0];
+  const billingConfig=billingConfigRow
+   ?typeof billingConfigRow.config==='string'?JSON.parse(billingConfigRow.config):billingConfigRow.config
+   :{};
+  const [paymentTotalRows]=session?await pool.query(
+   `SELECT
+    COALESCE(SUM(CASE WHEN method='CASH' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) cash_received,
+    COALESCE(SUM(CASE WHEN method='UPI' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) upi_verified
+    FROM payments WHERE session_id=?`,
+   [session.id]
+  ): [[{cash_received:0,upi_verified:0}]];
+  const paymentTotals=paymentTotalRows[0];
+  const [khataCreditRows]=session?await pool.query(
+   `SELECT COALESCE(SUM(amount),0) amount FROM customer_ledger
+    WHERE cafe_id=? AND bill_id=? AND entry_type='BILL'`,
+   [t[0].cafe_id,bill.id]
+  ): [[{amount:0}]];
+  const khataCredit=khataCreditRows[0];
   const upiConfigured=upiConfig.upi_enabled&&validUpiVpa(upiConfig.upi_id);
   let paymentRequest=null,upiLink=null,upiQr=null;
   if(request){
    paymentRequest={id:request.id,method:request.method,status:request.status,reference:request.reference,customer_reference:request.customer_reference};
    if(request.method==='UPI'&&['REQUESTED','PROOF_UPLOADED'].includes(request.status)&&upiConfigured){
     try{
-     const uri=createUpiLink(request.reference,bill[0].amount_due,t[0].table_name,upiConfig);
+     const uri=createUpiLink(request.reference,bill.amount_due,t[0].table_name,upiConfig);
      if(upiConfig.app_enabled)upiLink=uri;
      if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
     }
     catch(error){console.error('UPI payment instructions unavailable:',error.message);}
    }
   }
-  res.json({table:t[0],session:{
-   id:session.id,
+  const checkoutPayment=checkoutPaymentRows[0]||null;
+  let checkoutUpiLink=null,checkoutUpiQr=null;
+  if(checkoutPayment?.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(checkoutPayment.status)&&upiConfigured){
+   const uri=createUpiLink(checkoutPayment.reference,checkoutPayment.amount,t[0].table_name,upiConfig);
+   if(upiConfig.app_enabled)checkoutUpiLink=uri;
+   if(upiConfig.qr_enabled)checkoutUpiQr=await QRCode.toDataURL(uri,{width:360,margin:2,errorCorrectionLevel:'H'});
+  }
+  let checkoutSavedBill=null;
+  if(checkoutPayment?.checkout_id){
+   const [[saved]]=await pool.query(
+    'SELECT snapshot FROM billing_order_snapshots WHERE checkout_id=? LIMIT 1',
+    [checkoutPayment.checkout_id]
+   );
+   if(saved)checkoutSavedBill=typeof saved.snapshot==='string'?JSON.parse(saved.snapshot):saved.snapshot;
+  }
+  const customerSession=session?{
+   id:Number(session.id),
    code:session.session_code,
    status:session.status,
+   started_at:session.started_at,
    final_bill_requested_at:session.final_bill_requested_at,
    closure_source:session.closure_source,
-   closure_reason:session.closure_reason
-  },menu:items,bill:bill[0],
+   closure_reason:session.closure_reason,
+   final_bill_snapshot:session.final_bill_snapshot,
+   payment_summary:{
+    cash_received:Number(paymentTotals.cash_received||0),
+    upi_verified:Number(paymentTotals.upi_verified||0),
+    khata_credit:Number(khataCredit.amount||0),
+    outstanding_balance:Number(bill.amount_due||0)
+   }
+  }:{
+   id:null,code:null,status:'CHECKOUT',started_at:null,final_bill_requested_at:null,
+   closure_source:null,closure_reason:null,final_bill_snapshot:null,
+   pending_orders:0,pending_order_payments:0,pending_payment_requests:0,
+   payment_summary:{cash_received:0,upi_verified:0,khata_credit:0,outstanding_balance:0}
+  };
+  res.json({table:t[0],session:customerSession,menu:items,bill,
    payment_request:paymentRequest,upi_enabled:upiConfig.upi_enabled,upi_configured:upiConfigured,upi_link:upiLink,upi_qr:upiQr,
    upi_payee_name:upiConfig.payee_name,upi_qr_enabled:upiConfig.qr_enabled,upi_app_enabled:upiConfig.app_enabled,
-   upi_dynamic_amount:upiConfig.dynamic_amount,cash_enabled:upiConfig.cash_enabled});
+   upi_dynamic_amount:upiConfig.dynamic_amount,cash_enabled:upiConfig.cash_enabled,
+   khata_enabled:billingConfig.khata_enabled!==false,
+   order_payment_request:checkoutPayment?{
+    id:Number(checkoutPayment.id),checkout_id:checkoutPayment.checkout_id,
+    client_request_id:checkoutPayment.client_request_id,method:checkoutPayment.method,
+    status:checkoutPayment.status,amount:Number(checkoutPayment.amount),reference:checkoutPayment.reference,
+    customer_reference:checkoutPayment.customer_reference,items:parseOrderPaymentItems(checkoutPayment.items),
+    order_number:checkoutPayment.order_number,order_id:checkoutPayment.order_id?Number(checkoutPayment.order_id):null,
+    rejection_reason:checkoutPayment.rejection_reason,saved_bill:checkoutSavedBill,
+    upi_link:checkoutUpiLink,upi_qr:checkoutUpiQr,upi_id:checkoutPayment.method==='UPI'?upiConfig.upi_id:null,
+    payee_name:checkoutPayment.method==='UPI'?upiConfig.payee_name:null,automatic_verification:false
+   }:null});
  }catch(e){try{await conn.rollback()}catch(rollbackError){console.error('Customer menu rollback failed:',rollbackError)}console.error('Customer menu failed:',e);res.status(500).json({error:'Could not open menu'});}finally{conn.release();}
 });
 app.post('/api/customer/:token/orders',async(req,res)=>{
  res.status(409).json({error:'Orders are created only after the cafe verifies payment. Start checkout from the cart.'});
 });
+app.post('/api/customer/:token/billing/quote',async(req,res)=>{
+ const items=Array.isArray(req.body?.items)?req.body.items:[];
+ if(!items.length)return res.status(400).json({error:'Add at least one item'});
+ const conn=await pool.getConnection();
+ try{
+  await conn.beginTransaction();
+  const [[table]]=await conn.query('SELECT id,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1 FOR UPDATE',[req.params.token]);
+  if(!table){await conn.rollback();return res.status(404).json({error:'Invalid table QR'});}
+  const ids=[...new Set(items.map(item=>Number(item.menu_item_id)).filter(Number.isSafeInteger))];
+  if(ids.length!==items.length){
+   await conn.rollback();
+   return res.status(400).json({error:'Cart items are invalid'});
+  }
+  const [rows]=await conn.query(
+   `SELECT mi.id,mi.name,mi.price,mi.category_id FROM menu_items mi
+    WHERE mi.available=1 AND mi.id IN (${ids.map(()=>'?').join(',')})`,
+   ids
+  );
+  if(rows.length!==ids.length){await conn.rollback();return res.status(409).json({error:'One or more cart items are no longer available'});}
+  const [[latest]]=await conn.query('SELECT id,config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',[table.cafe_id]);
+  const config=latest?typeof latest.config==='string'?JSON.parse(latest.config):latest.config:{};
+  const normalized=items.map(item=>{
+   const product=rows.find(row=>Number(row.id)===Number(item.menu_item_id));
+   const quantity=Number(item.quantity);
+   if(!Number.isSafeInteger(quantity)||quantity<1||quantity>50)throw new Error('Invalid cart quantity');
+   return {menu_item_id:product.id,name:product.name,category_id:product.category_id,quantity,unit_price:Number(product.price).toFixed(2)};
+  });
+  const bill=calculateBill({
+   items:normalized,
+   taxRules:resolveMappedTaxRules(config),
+   discountRules:(config.discounts||[]).filter(rule=>rule.active!==false),
+   defaultTaxRateBps:0,
+   taxInclusive:Boolean(config.tax_inclusive),
+   discountBeforeTax:config.discount_before_tax!==false,
+   roundingMethod:config.rounding_method||'NONE'
+  });
+  await conn.commit();
+  res.json({
+   quote:true,
+   config_version_id:latest?Number(latest.id):null,
+   subtotal_paise:bill.subtotal_paise,
+   discount_paise:bill.discount_paise,
+   taxable_paise:bill.taxable_paise,
+   tax_components:bill.tax_components,
+   additional_charges_paise:bill.additional_charges_paise||0,
+   rounding_paise:bill.rounding_paise,
+   grand_total_paise:bill.grand_total_paise,
+   grand_total:paiseToDecimal(bill.grand_total_paise),
+   items:bill.items,
+   invoice_config:{
+    cafe_name:config.cafe_name||'The Elevene 11 Cafe',
+    billing_address:config.billing_address||'',
+    gstin:config.gstin||'',
+    phone:config.phone||config.mobile||'',
+    currency:config.currency||'INR',
+    bill_footer:config.bill_footer||'Thank you for visiting!',
+    invoice_notes:config.invoice_notes||''
+   }
+  });
+ }catch(error){
+  await conn.rollback().catch(()=>{});
+  res.status(error.message==='Invalid cart quantity'?400:500).json({error:error.message==='Invalid cart quantity'?error.message:'Could not calculate billing quote'});
+ }finally{conn.release();}
+});
 app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
- const {items,session_code,client_token,client_request_id}=req.body;
+ const {items,session_code,client_token,client_request_id,checkout_id}=req.body;
  const method=String(req.body?.method||'').toUpperCase();
  if(!Array.isArray(items)||!items.length)return res.status(400).json({error:'Add at least one item'});
- if(!['CASH','UPI'].includes(method))return res.status(400).json({error:'Choose cash or UPI payment'});
+ if(!['CASH','UPI','KHATA'].includes(method))return res.status(400).json({error:'Choose cash, UPI or Khata payment'});
  if(!/^[0-9a-f-]{36}$/i.test(String(client_token||'')))return res.status(400).json({error:'Customer device token is required'});
  if(!/^[0-9a-f-]{36}$/i.test(String(client_request_id||'')))return res.status(400).json({error:'A unique payment request ID is required'});
+ if(!/^[0-9a-f-]{36}$/i.test(String(checkout_id||'')))return res.status(400).json({error:'A unique checkout ID is required'});
  const normalizedItems=[];
  const seenItemIds=new Set();
  for(const item of items){
@@ -1628,23 +2274,63 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
  try{
   await conn.beginTransaction();transaction=true;
   const [[table]]=await conn.query(
-   'SELECT id,table_name,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1',
+   'SELECT id,table_name,cafe_id FROM cafe_tables WHERE qr_token=? AND active=1 FOR UPDATE',
    [req.params.token]
   );
   if(!table){await conn.rollback();transaction=false;return res.status(404).json({error:'Invalid table QR'});}
-  const [[session]]=await conn.query(
-   'SELECT id,status,final_bill_requested_at FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',
-   [table.id,session_code]
+  const [[closingSession]]=await conn.query(
+   "SELECT id FROM customer_sessions WHERE table_id=? AND status<>'CLOSED' AND final_bill_requested_at IS NOT NULL LIMIT 1 FOR UPDATE",
+   [table.id]
   );
-  if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'This customer session is closed'});}
-  if(session.status!=='ACTIVE'||session.final_bill_requested_at){
+  if(closingSession){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'This table session has requested its final bill and is not accepting new orders'});
+  }
+  let session=null;
+  if(session_code){
+   const [[currentSession]]=await conn.query(
+    'SELECT id,status,final_bill_requested_at FROM customer_sessions WHERE table_id=? AND session_code=? FOR UPDATE',
+    [table.id,session_code]
+   );
+   session=currentSession||null;
+  }else{
+   const [[currentSession]]=await conn.query(
+    `SELECT s.id,s.status,s.final_bill_requested_at FROM customer_sessions s
+     WHERE s.table_id=? AND s.status='ACTIVE' AND s.final_bill_requested_at IS NULL
+      AND (
+       EXISTS(SELECT 1 FROM orders o WHERE o.session_id=s.id)
+       OR EXISTS(SELECT 1 FROM order_payment_requests p WHERE p.session_id=s.id
+        AND p.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING'))
+       OR EXISTS(SELECT 1 FROM bills b WHERE b.session_id=s.id AND (b.paid_amount>0 OR b.customer_id IS NOT NULL))
+      )
+     ORDER BY s.started_at DESC,s.id DESC LIMIT 1 FOR UPDATE`,
+    [table.id]
+   );
+   session=currentSession||null;
+  }
+  if(session&&(session.status!=='ACTIVE'||session.final_bill_requested_at)){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This table session is not accepting orders'});
   }
-  await conn.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[session.id]);
   const config=await getCafeUpiConfig(conn,table.cafe_id);
+  if(method==='CASH'&&!config.cash_enabled){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Cash payments are disabled by the cafe'});
+  }
+  if(method==='UPI'&&(!config.upi_enabled||!validUpiVpa(config.upi_id)||(!config.qr_enabled&&!config.app_enabled))){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'UPI is not currently configured by the cafe'});
+  }
+  const [[billingLatest]]=await conn.query(
+   'SELECT id,config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',
+   [table.cafe_id]
+  );
+  const billingConfig=billingLatest
+   ?typeof billingLatest.config==='string'?JSON.parse(billingLatest.config):billingLatest.config
+   :{};
+  if(method==='KHATA'&&billingConfig.khata_enabled===false){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Khata credit is disabled by the cafe'});
+  }
   const ids=normalizedItems.map(item=>item.menu_item_id);
   const [menu]=await conn.query(
-   `SELECT mi.id,mi.name,mi.price,mc.name category_name
+   `SELECT mi.id,mi.name,mi.price,mi.category_id,mc.name category_name
     FROM menu_items mi LEFT JOIN menu_categories mc ON mc.id=mi.category_id
     WHERE mi.available=1 AND mi.id IN (${ids.map(()=>'?').join(',')})`,
    ids
@@ -1654,78 +2340,129 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
   }
   const snapshot=normalizedItems.map(item=>{
    const product=menu.find(row=>Number(row.id)===item.menu_item_id);
-   const unitPricePaise=parsePaise(product.price);
-   if(unitPricePaise===null)throw new Error('A menu item has an invalid price');
-   const unitPrice=unitPricePaise/100;
+   const unitPrice=money(product.price);
    return {
     menu_item_id:item.menu_item_id,
     item_name:String(product.name),
     category_name:product.category_name||null,
     unit_price:unitPrice,
     quantity:item.quantity,
-    line_total:unitPricePaise*item.quantity/100
+    line_total:money(unitPrice*item.quantity)
    };
   });
-  const amountPaise=snapshot.reduce((sum,item)=>sum+(parsePaise(item.line_total)||0),0);
-  const amount=amountPaise/100;
+  const billingItems=snapshot.map(item=>({...item,category_id:menu.find(row=>Number(row.id)===item.menu_item_id)?.category_id??null,unit_price:item.unit_price.toFixed(2)}));
+  let billingBill=calculateBill({
+   items:billingItems,
+   taxRules:resolveMappedTaxRules(billingConfig),
+   discountRules:(billingConfig.discounts||[]).filter(rule=>rule.active!==false),
+   defaultTaxRateBps:0,
+   taxInclusive:Boolean(billingConfig.tax_inclusive),
+   discountBeforeTax:billingConfig.discount_before_tax!==false,
+   roundingMethod:billingConfig.rounding_method||'NONE'
+  });
+  let amount=Number(paiseToDecimal(billingBill.grand_total_paise));
   if(amount<0){await conn.rollback();transaction=false;return res.status(400).json({error:'Order amount cannot be negative'});}
-  if(amount>0&&method==='CASH'&&!config.cash_enabled){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'Cash payments are disabled by the cafe'});
+  if(!session){
+   session=await createOrJoinSessionForConfirmedOrder(conn,table.id);
   }
-  if(amount>0&&method==='UPI'&&(!config.upi_enabled||!validUpiVpa(config.upi_id)||(!config.qr_enabled&&!config.app_enabled))){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'UPI is not currently configured by the cafe'});
-  }
-  const requestHash=crypto.createHash('sha256').update(JSON.stringify({method,items:snapshot})).digest('hex');
-  let [[existing]]=await conn.query(
+  const requestHash=crypto.createHash('sha256').update(JSON.stringify({items:snapshot})).digest('hex');
+  const [[requestById]]=await conn.query(
    'SELECT * FROM order_payment_requests WHERE client_request_id=? FOR UPDATE',
    [client_request_id]
   );
-  let existingByOpenRequest=false;
+  let existing=requestById;
   if(!existing){
-   [[existing]]=await conn.query(
-    `SELECT * FROM order_payment_requests
-     WHERE session_id=? AND client_token=?
-      AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')
-     ORDER BY id DESC LIMIT 1 FOR UPDATE`,
-    [session.id,client_token]
+   const [[requestByCheckout]]=await conn.query(
+    'SELECT * FROM order_payment_requests WHERE checkout_id=? FOR UPDATE',
+    [checkout_id]
    );
-   existingByOpenRequest=Boolean(existing);
+   existing=requestByCheckout;
+  }
+  if(existing){
+   let savedBillingSnapshot=existing.billing_snapshot;
+   if(!savedBillingSnapshot){
+    const [[legacySnapshot]]=await conn.query(
+     'SELECT snapshot FROM billing_order_snapshots WHERE checkout_id=? LIMIT 1 FOR UPDATE',
+     [checkout_id]
+    );
+    savedBillingSnapshot=legacySnapshot?.snapshot||null;
+   }
+   if(savedBillingSnapshot)billingBill=parseBillingSnapshot(savedBillingSnapshot);
+   amount=Number(existing.amount);
   }
   let request=existing;
   let notification=null;
+  let resolvedNotifications=[];
+  let createdNew=false;
+  let createdOrder=null;
   if(existing){
-   const cartMatches=existingByOpenRequest
-    ?JSON.stringify(parseOrderPaymentItems(existing.items))===JSON.stringify(snapshot)
-    :existing.request_hash===requestHash;
-   if(Number(existing.session_id)!==Number(session.id)||existing.client_token!==client_token||!cartMatches){
+   if(Number(existing.table_id)!==Number(table.id)||existing.client_token!==client_token||existing.request_hash!==requestHash||(existing.checkout_id&&existing.checkout_id!==checkout_id)){
     await conn.rollback();transaction=false;return res.status(409).json({error:'This payment request ID was already used for a different cart'});
+   }
+   if(existing.request_hash!==requestHash){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'The saved checkout no longer matches this cart. Return to the menu and start a new checkout.'});
+   }
+   if(!existing.session_id){
+    await conn.query('UPDATE order_payment_requests SET session_id=? WHERE id=?',[session.id,existing.id]);
+    existing.session_id=session.id;
+   }
+   if(Number(existing.amount)===0&&!existing.order_id){
+    await conn.query(
+     "UPDATE order_payment_requests SET method=?,status='NO_PAYMENT_REQUIRED',billing_snapshot=?,submitted_at=NULL,customer_reference=NULL,verified_by=NULL,verified_at=NULL,rejection_reason=NULL WHERE id=?",
+     [method,JSON.stringify(billingBill),existing.id]
+    );
+    [[request]]=await conn.query('SELECT * FROM order_payment_requests WHERE id=?',[existing.id]);
+   }else if(existing.method!==method||['REJECTED','FAILED','CANCELLED','EXPIRED'].includes(existing.status)){
+    const switched=await switchOrderPaymentRequest(conn,existing,method,table);
+    if(switched.error){
+     await conn.rollback();transaction=false;
+     return res.status(409).json({
+      error:switched.error,status:switched.status,
+      confirmed:switched.confirmed||false,verifying:switched.verifying||false
+     });
+    }
+    request=switched.request;
+    notification=switched.notification;
+    resolvedNotifications=switched.resolvedNotifications;
+   }
+   if(!request.billing_snapshot&&billingBill){
+    await conn.query('UPDATE order_payment_requests SET billing_snapshot=? WHERE id=?',[JSON.stringify(billingBill),request.id]);
+    request.billing_snapshot=billingBill;
    }
   }else{
    const reference=crypto.randomUUID();
    const orderNumber=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+   const requestStatus=amount===0?'NO_PAYMENT_REQUIRED':method==='CASH'?'CASH_PENDING':method==='KHATA'?'KHATA_PENDING':'PENDING';
    const [created]=await conn.query(
-    `INSERT INTO order_payment_requests(cafe_id,session_id,client_token,client_request_id,request_hash,method,status,reference,amount,items,order_number,submitted_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,IF(?='CASH',NOW(),NULL))`,
-    [table.cafe_id,session.id,client_token,client_request_id,requestHash,method,amount===0?'NOT_REQUIRED':method==='CASH'?'CASH_PENDING':'PENDING',reference,amount,JSON.stringify(snapshot),orderNumber,method]
+    `INSERT INTO order_payment_requests(cafe_id,table_id,session_id,checkout_id,client_token,client_request_id,request_hash,method,status,reference,amount,items,billing_snapshot,order_number,submitted_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,IF(?='CASH',NOW(),NULL))`,
+    [table.cafe_id,table.id,session.id,checkout_id,client_token,client_request_id,requestHash,method,requestStatus,
+     reference,amount,JSON.stringify(snapshot),JSON.stringify(billingBill),orderNumber,amount>0&&method==='CASH'?'CASH':'']
    );
    [[request]]=await conn.query('SELECT * FROM order_payment_requests WHERE id=?',[created.insertId]);
-   if(method==='CASH'||amount===0){
+   createdNew=true;
+   if(amount>0&&(method==='CASH'||method==='KHATA')){
     notification=await createStaffNotification(conn,{
      cafeId:Number(table.cafe_id),
-     eventKey:`ORDER_PAYMENT:${created.insertId}`,
+     eventKey:`ORDER_PAYMENT:${created.insertId}:${reference}`,
      type:'ORDER_PAYMENT_REQUESTED',
-     sessionId:Number(session.id),
+     sessionId:session?Number(session.id):null,
      orderPaymentRequestId:Number(created.insertId),
      payload:{
       order_payment_request_id:Number(created.insertId),
       order_number:orderNumber,
-      session_id:Number(session.id),
+      session_id:session?Number(session.id):null,
       table_name:table.table_name,
       method,
       payment_method:method,
-      status:amount===0?'NOT_REQUIRED':'CASH_PENDING',
+      status:requestStatus,
       amount,
       total:amount,
+      subtotal:paiseToDecimal(billingBill.subtotal_paise),
+      discount:paiseToDecimal(billingBill.discount_paise),
+      tax_amount:paiseToDecimal(billingBill.tax_components.reduce((sum,component)=>sum+Number(component.amount_paise||0),0)),
+      grand_total:paiseToDecimal(billingBill.grand_total_paise),
       items:snapshot,
       requested_at:new Date().toISOString()
      }
@@ -1736,19 +2473,87 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
    request.order_number=`E11-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
    await conn.query('UPDATE order_payment_requests SET order_number=? WHERE id=? AND order_number IS NULL',[request.order_number,request.id]);
   }
+  if(Number(request.amount)===0&&request.status==='NO_PAYMENT_REQUIRED'&&!request.order_id){
+   const confirmedSession=await createOrJoinSessionForConfirmedOrder(conn,table.id);
+   request.session_id=confirmedSession.id;
+   await conn.query('UPDATE order_payment_requests SET session_id=? WHERE id=?',[confirmedSession.id,request.id]);
+   await conn.query(
+    'INSERT INTO session_ordering_clients(session_id,client_token) VALUES(?,?) ON DUPLICATE KEY UPDATE id=id',
+    [confirmedSession.id,request.client_token]
+   );
+   createdOrder=await createVerifiedOrder(conn,request,null);
+   await conn.query(
+    "UPDATE order_payment_requests SET order_id=?,status='NO_PAYMENT_REQUIRED' WHERE id=?",
+    [createdOrder.orderId,request.id]
+   );
+   request.order_id=createdOrder.orderId;
+   const orderItems=parseOrderPaymentItems(request.items);
+   notification=await createStaffNotification(conn,{
+    cafeId:Number(table.cafe_id),
+    eventKey:`NEW_ORDER:${createdOrder.orderId}`,
+    type:'NEW_ORDER',
+    orderId:createdOrder.orderId,
+    sessionId:Number(confirmedSession.id),
+    payload:{
+     order_id:createdOrder.orderId,
+     order_number:createdOrder.orderNumber,
+     slip_no:createdOrder.slipNo,
+     session_id:Number(confirmedSession.id),
+     table_name:table.table_name,
+     status:'NEW',
+     payment_status:'NO_PAYMENT_REQUIRED',
+     amount:0,
+     items:orderItems
+    }
+   });
+   session=confirmedSession;
+  }
   let upiLink=null,upiQr=null;
-  if(Number(request.amount)>0&&request.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(request.status)){
+  if(request.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(request.status)){
    const uri=createUpiLink(request.reference,request.amount,table.table_name,config);
    if(config.app_enabled)upiLink=uri;
    if(config.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:360,margin:2,errorCorrectionLevel:'H'});
   }
   await conn.commit();transaction=false;
   publishStaffNotification(notification);
-  res.status(existing?200:201).json({
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
+  if(createdOrder){
+   publishOrderEvent('order:created',session.id,{
+    order_id:createdOrder.orderId,
+    session_id:Number(session.id),
+    slip_no:createdOrder.slipNo,
+    order_number:createdOrder.orderNumber,
+    status:'NEW',
+    payment_status:'NO_PAYMENT_REQUIRED'
+   });
+  }
+  res.status(createdNew?201:200).json({
    id:Number(request.id),
+   checkout_id:request.checkout_id,
+   session_code:session?.session_code||null,
+   client_request_id:request.client_request_id,
+   saved_bill:{
+    subtotal_paise:billingBill.subtotal_paise,
+    discount_paise:billingBill.discount_paise,
+    taxable_paise:billingBill.taxable_paise,
+    tax_components:billingBill.tax_components,
+    additional_charges_paise:billingBill.additional_charges_paise||0,
+    rounding_paise:billingBill.rounding_paise,
+    grand_total_paise:billingBill.grand_total_paise,
+    grand_total:paiseToDecimal(billingBill.grand_total_paise),
+    items:billingBill.items,
+    invoice_config:{
+     cafe_name:config.cafe_name||'The Elevene 11 Cafe',
+     billing_address:config.billing_address||'',
+     gstin:config.gstin||'',
+     phone:config.phone||config.mobile||'',
+     currency:config.currency||'INR',
+     bill_footer:config.bill_footer||'Thank you for visiting!',
+     invoice_notes:config.invoice_notes||''
+    }
+   },
    method:request.method,
    status:request.status,
-   client_request_id:request.client_request_id,
    amount:Number(request.amount),
    order_number:request.order_number,
    reference:request.reference,
@@ -1769,57 +2574,227 @@ app.post('/api/customer/:token/order-payment-requests',async(req,res)=>{
   res.status(500).json({error:'Could not start payment for this order'});
  }finally{conn.release();}
 });
-app.post('/api/customer/order-payments/:id/cancel',async(req,res)=>{
+app.post('/api/customer/:token/order-payment-requests/:id/switch-method',async(req,res)=>{
  const requestId=Number(req.params.id);
+ const method=String(req.body?.method||'').toUpperCase();
  const sessionCode=String(req.body?.session_code||'');
  const clientToken=String(req.body?.client_token||'');
- if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(sessionCode)||!/^[0-9a-f-]{36}$/i.test(clientToken)){
-  return res.status(400).json({error:'A valid customer session and device are required'});
+ if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid payment request ID'});
+ if(!['CASH','UPI','KHATA'].includes(method))return res.status(400).json({error:'Choose cash, UPI or Khata payment'});
+ if((sessionCode&&!/^[0-9a-f-]{36}$/i.test(sessionCode))||!/^[0-9a-f-]{36}$/i.test(clientToken)){
+  return res.status(400).json({error:'A valid customer device is required'});
  }
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
-   `SELECT p.id,p.cafe_id,p.status,p.method,p.session_id,s.session_code
-    FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
-    WHERE p.id=? AND s.session_code=? AND p.client_token=? FOR UPDATE`,
-   [requestId,sessionCode,clientToken]
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,
+    t.table_name,t.qr_token,t.cafe_id
+    FROM order_payment_requests p
+    LEFT JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=p.table_id
+    WHERE p.id=? AND p.client_token=? AND (? IS NULL OR s.session_code=?) AND t.qr_token=? AND t.active=1
+    FOR UPDATE`,
+   [requestId,clientToken,sessionCode||null,sessionCode||null,req.params.token]
   );
-  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Payment request not found for this table session'});}
+  if(request.session_id&&(request.session_status!=='ACTIVE'||request.final_bill_requested_at)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'This table session is no longer accepting payment changes'});
+  }
+  if(request.status==='NO_PAYMENT_REQUIRED'){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'No payment is required for this order.',code:'NO_PAYMENT_REQUIRED'});
+  }
+  const config=await getCafeUpiConfig(conn,request.cafe_id);
+  if(method==='CASH'&&!config.cash_enabled){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Cash payments are disabled by the cafe'});
+  }
+  if(method==='UPI'&&(!config.upi_enabled||!validUpiVpa(config.upi_id)||(!config.qr_enabled&&!config.app_enabled))){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'UPI is not currently configured by the cafe'});
+  }
+  if(method==='KHATA'){
+   const [[billingLatest]]=await conn.query(
+    'SELECT config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',
+    [request.cafe_id]
+   );
+   const billingConfig=billingLatest
+    ?typeof billingLatest.config==='string'?JSON.parse(billingLatest.config):billingLatest.config
+    :{};
+   if(billingConfig.khata_enabled===false){
+    await conn.rollback();transaction=false;return res.status(409).json({error:'Khata credit is disabled by the cafe'});
+   }
+  }
+  const switched=await switchOrderPaymentRequest(conn,request,method,request);
+  if(switched.error){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:switched.error,status:switched.status,
+    confirmed:switched.confirmed||false,verifying:switched.verifying||false
+   });
+  }
+  const current=switched.request;
+  const [history]=await conn.query(
+   `SELECT previous_method,next_method,previous_status,previous_reference,
+    previous_customer_reference,change_reason,created_at
+    FROM order_payment_method_history WHERE order_payment_request_id=?
+    ORDER BY created_at,id`,
+   [requestId]
+  );
+  let upiLink=null,upiQr=null;
+  if(current.method==='UPI'&&['PENDING','SUBMITTED','VERIFYING'].includes(current.status)){
+   const uri=createUpiLink(current.reference,current.amount,request.table_name,config);
+   if(config.app_enabled)upiLink=uri;
+   if(config.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:360,margin:2,errorCorrectionLevel:'H'});
+  }
+  await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',switched.resolvedNotifications||[]);
+  publishStaffNotification(switched.notification);
+  res.json({
+   id:Number(current.id),
+   checkout_id:current.checkout_id,
+   session_code:current.session_code||null,
+   client_request_id:current.client_request_id,
+   method:current.method,
+   status:current.status,
+   amount:Number(current.amount),
+   order_number:current.order_number,
+   reference:current.reference,
+   customer_reference:current.customer_reference,
+   items:parseOrderPaymentItems(current.items),
+   order_id:current.order_id?Number(current.order_id):null,
+   rejection_reason:current.rejection_reason,
+   method_history:history,
+   upi_id:current.method==='UPI'?config.upi_id:null,
+   payee_name:current.method==='UPI'?config.payee_name:null,
+   upi_link:upiLink,
+   upi_qr:upiQr,
+   changed:switched.changed,
+   automatic_verification:false
+  });
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment method switch rollback failed:',rollbackError)}}
+  console.error('Customer payment method switch failed:',error);
+  res.status(500).json({error:'Could not safely switch the payment method'});
+ }finally{conn.release();}
+});
+app.get('/api/customer/order-payments/:id/status',async(req,res)=>{
+ const requestId=Number(req.params.id);
+ const sessionCode=String(req.query.session_code||'');
+ const checkoutId=String(req.query.checkout_id||'');
+ const clientToken=String(req.query.client_token||'');
+ if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(clientToken)
+  ||(sessionCode&&!/^[0-9a-f-]{36}$/i.test(sessionCode))
+  ||(checkoutId&&!/^[0-9a-f-]{36}$/i.test(checkoutId))
+  ||(!sessionCode&&!checkoutId)){
+  return res.status(400).json({error:'A valid payment attempt and checkout are required'});
+ }
+ const [[request]]=await pool.query(
+  `SELECT p.id,p.checkout_id,p.method,p.status,p.amount,p.reference,p.customer_reference,p.order_id,p.rejection_reason,
+   s.session_code,s.id session_id,o.status order_status
+   FROM order_payment_requests p
+   LEFT JOIN customer_sessions s ON s.id=p.session_id
+   LEFT JOIN orders o ON o.id=p.order_id
+   WHERE p.id=? AND p.client_token=? AND (? IS NULL OR p.checkout_id=?) AND (? IS NULL OR s.session_code=?)`,
+  [requestId,clientToken,checkoutId||null,checkoutId||null,sessionCode||null,sessionCode||null]
+ );
+ if(!request)return res.status(404).json({error:'Payment attempt not found'});
+ const confirmed=['VERIFIED','RECEIVED','KHATA_APPROVED','NO_PAYMENT_REQUIRED'].includes(request.status)||Boolean(request.order_id);
+ const uncertain=['SUBMITTED','VERIFYING'].includes(request.status);
+ res.json({
+  id:Number(request.id),
+  checkout_id:request.checkout_id,
+  session_code:request.session_code||null,
+  session_id:request.session_id?Number(request.session_id):null,
+  method:request.method,
+  payment_status:request.status,
+  status:confirmed?'CONFIRMED':request.status,
+  confirmed,
+  uncertain,
+  cancellable:['PENDING','FAILED','REJECTED','CANCELLED'].includes(request.status),
+  amount:Number(request.amount),
+  order_id:request.order_id?Number(request.order_id):null,
+  order_status:request.order_status||null,
+  rejection_reason:request.rejection_reason
+ });
+});
+
+app.post('/api/customer/order-payments/:id/cancel',async(req,res)=>{
+ const requestId=Number(req.params.id);
+ const sessionCode=String(req.body?.session_code||'');
+ const checkoutId=String(req.body?.checkout_id||'');
+ const clientToken=String(req.body?.client_token||'');
+ if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(clientToken)
+  ||(sessionCode&&!/^[0-9a-f-]{36}$/i.test(sessionCode))
+  ||(checkoutId&&!/^[0-9a-f-]{36}$/i.test(checkoutId))
+  ||(!sessionCode&&!checkoutId)){
+  return res.status(400).json({error:'A valid payment attempt and checkout are required'});
+ }
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[request]]=await conn.query(
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at
+    FROM order_payment_requests p LEFT JOIN customer_sessions s ON s.id=p.session_id
+    WHERE p.id=? AND p.client_token=? AND (? IS NULL OR p.checkout_id=?)
+     AND (? IS NULL OR s.session_code=?) FOR UPDATE`,
+   [requestId,clientToken,checkoutId||null,checkoutId||null,sessionCode||null,sessionCode||null]
+  );
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Payment attempt not found'});}
+  if(['VERIFIED','RECEIVED','KHATA_APPROVED','NO_PAYMENT_REQUIRED'].includes(request.status)||request.order_id){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'This UPI payment was already confirmed and cannot be cancelled.',confirmed:true,status:'CONFIRMED'});
+  }
+  if(['SUBMITTED','VERIFYING'].includes(request.status)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Payment status is uncertain. Check the UPI/bank status before switching methods.',uncertain:true,status:request.status});
+  }
+  if(request.method!=='UPI'){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Only an unresolved UPI payment attempt can be cancelled.',status:request.status});
+  }
   if(request.status==='CANCELLED'){
    await conn.commit();transaction=false;
-   return res.json({ok:true,status:'CANCELLED',duplicate:true});
+   return res.json({ok:true,status:'CANCELLED',cancellable:true,confirmed:false,uncertain:false,reference:request.reference});
   }
-  if(!((request.method==='UPI'&&request.status==='PENDING')||(request.method==='CASH'&&request.status==='CASH_PENDING'))){
+  if(!['PENDING','FAILED','REJECTED'].includes(request.status)){
    await conn.rollback();transaction=false;
-   return res.status(409).json({error:'This payment can no longer be cancelled. Check its current status before paying again.',status:request.status});
+   return res.status(409).json({error:'Payment status could not be reconciled safely.',uncertain:true,status:request.status});
   }
-  await conn.query("UPDATE order_payment_requests SET status='CANCELLED' WHERE id=?",[request.id]);
-  await conn.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[request.session_id]);
-  const resolvedNotifications=await resolveStaffNotifications(conn,{
+  await conn.query(
+   "UPDATE order_payment_requests SET status='CANCELLED',cancelled_at=NOW(),rejection_reason='Cancelled by customer' WHERE id=?",
+   [request.id]
+  );
+  const resolved=await resolveStaffNotifications(conn,{
    cafeId:Number(request.cafe_id),
    orderPaymentRequestId:Number(request.id),
    types:['ORDER_PAYMENT_REQUESTED']
   });
   await conn.commit();transaction=false;
-  publishNotificationChanges('notification:resolved',resolvedNotifications);
-  res.json({ok:true,status:'CANCELLED'});
+  publishNotificationChanges('notification:resolved',resolved);
+  res.json({ok:true,status:'CANCELLED',cancellable:true,confirmed:false,uncertain:false,reference:request.reference});
  }catch(error){
-  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment cancellation rollback failed:',rollbackError)}}
-  console.error('Order payment cancellation failed:',error);
-  res.status(500).json({error:'Could not cancel this payment attempt'});
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('UPI cancellation rollback failed:',rollbackError)}}
+  console.error('UPI cancellation failed:',error);
+  res.status(500).json({error:'Could not reconcile and cancel this UPI payment attempt'});
  }finally{conn.release();}
 });
+
 app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaymentProof,async(req,res)=>{
  const requestId=Number(req.params.id);
  const sessionCode=String(req.body?.session_code||'');
+ const checkoutId=String(req.body?.checkout_id||'');
  const clientToken=String(req.body?.client_token||'');
  const customerReference=String(req.body?.customer_reference||'').trim();
  if(!req.file&&!customerReference){
   return res.status(400).json({error:'Enter the UPI transaction reference'});
  }
- if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(sessionCode)||!/^[0-9a-f-]{36}$/i.test(clientToken)||customerReference.length>255){
+ if(!Number.isSafeInteger(requestId)||requestId<1||!/^[0-9a-f-]{36}$/i.test(clientToken)
+  ||(sessionCode&&!/^[0-9a-f-]{36}$/i.test(sessionCode))
+  ||(checkoutId&&!/^[0-9a-f-]{36}$/i.test(checkoutId))
+  ||(!sessionCode&&!checkoutId)||customerReference.length>255){
   if(req.file){try{await fs.promises.unlink(req.file.path)}catch(error){if(error.code!=='ENOENT')console.error('Invalid order payment proof cleanup failed:',error)}}
   return res.status(400).json({error:'A valid customer session, device and UPI reference are required'});
  }
@@ -1833,13 +2808,27 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
    `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,t.table_name
-    FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
-    JOIN cafe_tables t ON t.id=s.table_id
-    WHERE p.id=? AND s.session_code=? AND p.client_token=? FOR UPDATE`,
-   [requestId,sessionCode,clientToken]
+    FROM order_payment_requests p
+    LEFT JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=p.table_id
+    WHERE p.id=? AND p.client_token=? AND (? IS NULL OR p.checkout_id=?)
+     AND (? IS NULL OR s.session_code=?) FOR UPDATE`,
+   [requestId,clientToken,checkoutId||null,checkoutId||null,sessionCode||null,sessionCode||null]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
   if(request.method!=='UPI'){await conn.rollback();transaction=false;return res.status(409).json({error:'This payment request is not UPI'});}
+  if(['CANCELLED','EXPIRED','LATE_PAYMENT_REVIEW'].includes(request.status)){
+   await conn.query(
+    "UPDATE order_payment_requests SET status='LATE_PAYMENT_REVIEW',late_payment_at=NOW(),customer_reference=? WHERE id=?",
+    [customerReference||request.customer_reference,request.id]
+   );
+   await conn.commit();transaction=false;
+   return res.status(409).json({
+    error:'Late payment reported. This attempt requires admin review and is not an approved payment.',
+    status:'LATE_PAYMENT_REVIEW',
+    late_payment_review:true
+   });
+  }
   if(request.status==='SUBMITTED'){
    if(customerReference&&request.customer_reference!==customerReference){
     await conn.rollback();transaction=false;return res.status(409).json({error:'This payment has already been submitted for verification'});
@@ -1847,7 +2836,7 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
    await conn.commit();transaction=false;
    return res.json({ok:true,status:request.status,duplicate:true});
   }
-  if(request.status!=='PENDING'||request.session_status!=='ACTIVE'||request.final_bill_requested_at){
+  if(request.status!=='PENDING'||(request.session_id&&(request.session_status!=='ACTIVE'||request.final_bill_requested_at))){
    await conn.rollback();transaction=false;return res.status(409).json({error:'This order payment cannot be submitted now'});
   }
   let proofId=null;
@@ -1863,18 +2852,17 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
    "UPDATE order_payment_requests SET customer_reference=?,status='SUBMITTED',submitted_at=NOW() WHERE id=?",
    [customerReference||null,request.id]
   );
-  await conn.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[request.session_id]);
   const items=parseOrderPaymentItems(request.items);
   const notification=await createStaffNotification(conn,{
    cafeId:Number(request.cafe_id),
    eventKey:`ORDER_PAYMENT:${request.id}`,
    type:'ORDER_PAYMENT_REQUESTED',
-   sessionId:Number(request.session_id),
+   sessionId:request.session_id?Number(request.session_id):null,
    orderPaymentRequestId:Number(request.id),
    payload:{
     order_payment_request_id:Number(request.id),
     order_number:request.order_number,
-    session_id:Number(request.session_id),
+    session_id:request.session_id?Number(request.session_id):null,
     table_name:request.table_name,
     method:'UPI',
     payment_method:'UPI',
@@ -1900,30 +2888,47 @@ app.post('/api/customer/order-payments/:id/submit',upiReferenceLimiter,parsePaym
  }
 });
 app.get('/api/customer/session/:code',async(req,res)=>{
- const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,s.final_bill_requested_at,s.ended_at,s.closure_source,s.closure_reason,
+ const [s]=await pool.query(`SELECT s.id,s.status,s.started_at,s.final_bill_requested_at,s.ended_at,s.closure_source,s.closure_reason,s.final_bill_snapshot,
  t.table_name,b.cafe_id,
- b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,b.paid_at,
+ b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,c.customer_name,c.mobile customer_mobile,b.paid_at,
  pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference payment_reference,pr.customer_reference
  FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
  LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
  LEFT JOIN payment_requests pr ON pr.session_id=s.id WHERE s.session_code=?`,[req.params.code]);
  if(!s.length)return res.status(404).json({error:'Session not found'});
+ if(typeof s[0].final_bill_snapshot==='string')s[0].final_bill_snapshot=JSON.parse(s[0].final_bill_snapshot);
  const clientToken=String(req.query.client_token||'');
  const [registered]=clientToken ? await pool.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[s[0].id,clientToken]) : [[]];
  if(s[0].status==='CLOSED')return res.status(410).json({error:'This customer session is closed'});
  const [orders]=await pool.query(
-  `SELECT o.id,o.order_number,o.slip_no,o.status,o.created_at,o.estimated_minutes,
+  `SELECT o.id,o.order_number,o.slip_no,o.status,o.created_at,o.estimated_minutes,o.estimated_seconds,
    o.cancel_reason,o.total_paused_seconds,
    UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
    UNIX_TIMESTAMP(o.estimated_ready_at)*1000 estimated_ready_at_ms,
    UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
    UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms,
-   oi.item_name,oi.quantity,oi.unit_price,oi.line_total
+   oi.item_name,oi.quantity,oi.unit_price,oi.line_total,
+   COALESCE(pay.method,opr.method) payment_method,
+   CASE WHEN pay.id IS NOT NULL THEN 'VERIFIED'
+    WHEN opr.status IN ('CASH_PENDING','KHATA_PENDING') THEN 'PENDING'
+    WHEN opr.status IN ('PENDING','SUBMITTED','VERIFYING') THEN 'PENDING'
+    ELSE COALESCE(opr.status,'NOT_REQUIRED') END payment_status,
+   bos.snapshot billing_snapshot,bcv.config billing_config_snapshot,
+   UNIX_TIMESTAMP(e.confirmation_started_at)*1000 confirmation_started_at_ms,
+   UNIX_TIMESTAMP(e.confirmation_dismissed_at)*1000 confirmation_dismissed_at_ms,
+   e.feedback_status,e.feedback_completed_at
    FROM orders o JOIN order_items oi ON oi.order_id=o.id
+   LEFT JOIN order_payment_requests opr ON opr.order_id=o.id
+   LEFT JOIN payments pay ON pay.order_id=o.id AND pay.payment_type='ORDER'
+   LEFT JOIN billing_order_snapshots bos ON bos.order_payment_request_id=opr.id
+   LEFT JOIN billing_config_versions bcv ON bcv.id=bos.config_version_id
+   LEFT JOIN customer_order_experiences e ON e.order_id=o.id AND e.session_id=o.session_id
    WHERE o.session_id=? ORDER BY o.id DESC,oi.id`,
   [s[0].id]
  );
  for(const row of orders){
+  if(typeof row.billing_snapshot==='string')row.billing_snapshot=JSON.parse(row.billing_snapshot);
+  if(typeof row.billing_config_snapshot==='string')row.billing_config_snapshot=JSON.parse(row.billing_config_snapshot);
   Object.assign(row,computeOrderProgress(row,Number(row.server_now_ms),orderProgressMilestones));
  }
  const upiConfig=await getCafeUpiConfig(pool,s[0].cafe_id);
@@ -1936,10 +2941,26 @@ app.get('/api/customer/session/:code',async(req,res)=>{
   if(upiConfig.qr_enabled)upiQr=await QRCode.toDataURL(uri,{width:260,margin:1});
  }
  const [orderPaymentRows]=clientToken?await pool.query(
-  `SELECT id,client_request_id,method,status,reference,customer_reference,amount,items,order_id,rejection_reason,created_at
+  `SELECT id,checkout_id,client_request_id,method,status,reference,customer_reference,amount,items,order_number,order_id,rejection_reason,created_at
    FROM order_payment_requests WHERE session_id=? AND client_token=? ORDER BY id DESC LIMIT 10`,
   [s[0].id,clientToken]
  ): [[]];
+ const methodHistoryByRequest=new Map();
+ if(orderPaymentRows.length){
+  const historyIds=orderPaymentRows.map(row=>Number(row.id));
+  const [historyRows]=await pool.query(
+ `SELECT order_payment_request_id,previous_method,next_method,previous_status,previous_reference,
+  previous_customer_reference,change_reason,created_at
+  FROM order_payment_method_history WHERE order_payment_request_id IN (${historyIds.map(()=>'?').join(',')})
+  ORDER BY created_at,id`,
+ historyIds
+  );
+  for(const history of historyRows){
+ const requestHistory=methodHistoryByRequest.get(Number(history.order_payment_request_id))||[];
+ requestHistory.push(history);
+ methodHistoryByRequest.set(Number(history.order_payment_request_id),requestHistory);
+  }
+ }
  const orderPayments=[];
  for(const payment of orderPaymentRows){
   let orderUpiLink=null,orderUpiQr=null;
@@ -1954,6 +2975,7 @@ app.get('/api/customer/session/:code',async(req,res)=>{
    amount:Number(payment.amount),
    order_id:payment.order_id?Number(payment.order_id):null,
    items:parseOrderPaymentItems(payment.items),
+   method_history:methodHistoryByRequest.get(Number(payment.id))||[],
    upi_link:orderUpiLink,
    upi_qr:orderUpiQr
   });
@@ -1961,13 +2983,31 @@ app.get('/api/customer/session/:code',async(req,res)=>{
  const [[sessionCounts]]=await pool.query(
   `SELECT
    (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
-   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')) pending_order_payments,
-   (SELECT COUNT(*) FROM payment_requests WHERE session_id=? AND status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')) pending_payment_requests`,
+   (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND amount>0 AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','FAILED','LATE_PAYMENT_REVIEW','EXPIRED')) pending_order_payments,
+   (SELECT COUNT(*) FROM payment_requests WHERE session_id=? AND status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED','DUE')) pending_payment_requests`,
   [s[0].id,s[0].id,s[0].id]
  );
  s[0].pending_orders=Number(sessionCounts.pending_orders);
  s[0].pending_order_payments=Number(sessionCounts.pending_order_payments);
  s[0].pending_payment_requests=Number(sessionCounts.pending_payment_requests);
+ const [[paymentTotals]]=await pool.query(
+  `SELECT
+   COALESCE(SUM(CASE WHEN method='CASH' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) cash_received,
+   COALESCE(SUM(CASE WHEN method='UPI' AND payment_type IN ('ORDER','SESSION') THEN amount ELSE 0 END),0) upi_verified
+   FROM payments WHERE session_id=?`,
+  [s[0].id]
+ );
+ const [[khataCredit]]=await pool.query(
+  `SELECT COALESCE(SUM(amount),0) amount FROM customer_ledger
+   WHERE cafe_id=? AND bill_id=? AND entry_type='BILL'`,
+  [s[0].cafe_id,s[0].bill_id]
+ );
+ s[0].payment_summary={
+  cash_received:Number(paymentTotals.cash_received||0),
+  upi_verified:Number(paymentTotals.upi_verified||0),
+  khata_credit:Number(khataCredit.amount||0),
+  outstanding_balance:Number(s[0].amount_due||0)
+ };
  res.json({session:s[0],orders,client_ordered:registered.length>0,progress_milestones:orderProgressMilestones,upi_link:upiLink,upi_qr:upiQr,
   order_payment_requests:orderPayments,
   upi_enabled:upiConfig.upi_enabled,upi_configured:upiConfigured,upi_payee_name:upiConfig.payee_name,upi_qr_enabled:upiConfig.qr_enabled,
@@ -1988,7 +3028,6 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
   );
   if(!sessions.length){await conn.rollback();transaction=false;return res.status(404).json({error:'Session not found'});}
   const session=sessions[0];
-  await conn.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[session.id]);
   const [clients]=await conn.query('SELECT id FROM session_ordering_clients WHERE session_id=? AND client_token=? LIMIT 1',[session.id,clientToken]);
   if(!clients.length){await conn.rollback();transaction=false;return res.status(403).json({error:'Only a customer who placed an order can request the bill'});}
   if(session.status!=='ACTIVE'&&session.status!=='PAYMENT_REQUESTED'){
@@ -1996,7 +3035,7 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
   }
   const [[pendingOrderPayments]]=await conn.query(
    `SELECT COUNT(*) pending_count FROM order_payment_requests
-    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')`,
+    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING')`,
    [session.id]
   );
   if(Number(pendingOrderPayments.pending_count)>0){
@@ -2008,18 +3047,23 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
   }
   const bill=await prepareFinalBill(conn,session.id);
   if(!bill){await conn.rollback();transaction=false;return res.status(404).json({error:'Bill not found for this session'});}
-  if(bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
   const [[orderState]]=await conn.query(
-   `SELECT COUNT(*) pending_orders FROM orders
-    WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')`,
+   `SELECT COUNT(*) order_count,
+    SUM(CASE WHEN status NOT IN ('SERVED','CANCELLED') THEN 1 ELSE 0 END) pending_orders
+    FROM orders WHERE session_id=? AND status<>'CANCELLED'`,
    [session.id]
   );
+  if(!Number(orderState.order_count)){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'Place an order before opening the final bill'});
+  }
   const firstFinalBillRequest=!session.final_bill_requested_at;
   await conn.query(
    'UPDATE customer_sessions SET final_bill_requested_at=COALESCE(final_bill_requested_at,NOW()) WHERE id=?',
    [session.id]
   );
-  if(Number(orderState.pending_orders)>0){
+  await createFinalInvoiceSnapshot(conn,session.id,bill);
+  if(Number(orderState.pending_orders||0)>0){
    let notification=null;
    if(firstFinalBillRequest){
     const snapshot=await getSessionBillSnapshot(conn,session.id);
@@ -2049,15 +3093,13 @@ app.post('/api/customer/session/:code/request-payment',async(req,res)=>{
    });
   }
   if(Number(bill.amount_due)<=0){
-   await conn.query(
-    "UPDATE customer_sessions SET status='ACTIVE',final_bill_requested_at=NULL WHERE id=? AND status<>'CLOSED'",
-    [session.id]
-   );
+   const closure=await closeSessionIfEligible(conn,Number(session.id),{source:'AUTO'});
    await conn.commit();transaction=false;
+   publishSessionClosure(closure);
    return res.json({
     ok:true,
-    closed:false,
-    message:'The bill is settled. Your table session remains active until cafe staff closes it.',
+    closed:closure.closed,
+    message:closure.closed?'Your table session is complete. Thank you for visiting!':'Final bill requested.',
     total:Number(bill.grand_total),
     amount_due:0
    });
@@ -2137,11 +3179,10 @@ app.post('/api/customer/session/:code/payment-request',async(req,res)=>{
   if(!['ACTIVE','PAYMENT_REQUESTED'].includes(session.status)||!session.final_bill_requested_at){
    await conn.rollback();transaction=false;return res.status(409).json({error:'Request the final bill before choosing payment'});
   }
-  await conn.query('UPDATE customer_sessions SET last_activity_at=NOW() WHERE id=?',[session.id]);
   const [[pendingState]]=await conn.query(
    `SELECT
     (SELECT COUNT(*) FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')) pending_orders,
-    (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')) pending_order_payments`,
+    (SELECT COUNT(*) FROM order_payment_requests WHERE session_id=? AND amount>0 AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING')) pending_order_payments`,
    [session.id,session.id]
   );
   if(Number(pendingState.pending_orders)||Number(pendingState.pending_order_payments)){
@@ -2331,7 +3372,7 @@ app.post('/api/bills/:id/payment-proof',paymentProofLimiter,parsePaymentProof,as
 app.get('/api/admin/sessions',...khataStaff,async(req,res)=>{
  try{
   const [sessions]=await pool.query(
-   `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,s.last_activity_at,s.last_extended_at,
+   `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,
     s.final_bill_requested_at,s.ended_at,s.closure_source,s.closure_reason,
     b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.customer_reference,pr.requested_at,
@@ -2339,13 +3380,19 @@ app.get('/api/admin/sessions',...khataStaff,async(req,res)=>{
     (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id) order_count,
     (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status='SERVED') served_orders,
     (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status NOT IN ('SERVED','CANCELLED')) pending_orders,
-    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')) pending_order_payments,
-    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills b2 ON b2.session_id=pr2.session_id
-     WHERE pr2.session_id=s.id AND (pr2.status IN ('REQUESTED','PROOF_UPLOADED')
-      OR (pr2.status='AWAITING_METHOD' AND b2.amount_due>0))) pending_payment_requests,
+    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.amount>0 AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','FAILED','LATE_PAYMENT_REVIEW','EXPIRED')) pending_order_payments,
+    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status='CANCELLED' AND (o.cancel_reason IS NULL OR TRIM(o.cancel_reason)='')) cancelled_orders_missing_reasons,
+    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills pb ON pb.session_id=pr2.session_id
+      WHERE pr2.session_id=s.id AND pb.grand_total>0 AND pb.amount_due>0
+       AND (
+        pr2.status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')
+        OR (pr2.status='DUE' AND NOT EXISTS(
+         SELECT 1 FROM customer_ledger l
+         WHERE l.bill_id=pb.id AND l.cafe_id=pb.cafe_id AND l.entry_type='BILL'
+        ))
+       )) pending_payment_requests,
     GREATEST(b.grand_total-b.paid_amount,b.amount_due,0) outstanding_balance,
-    TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes,
-    TIMESTAMPDIFF(MINUTE,s.last_activity_at,NOW()) inactive_minutes
+    TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id
     JOIN bills b ON b.session_id=s.id
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
@@ -2355,15 +3402,13 @@ app.get('/api/admin/sessions',...khataStaff,async(req,res)=>{
   );
   res.json(sessions.map(session=>({
    ...session,
-   pending_payment_count:Number(session.pending_order_payments||0)+Number(session.pending_payment_requests||0),
-   inactivity_warning_minutes:sessionInactivityWarningMinutes,
-   inactivity_warning:Number(session.inactive_minutes)>=sessionInactivityWarningMinutes,
    closure_readiness:getSessionClosureReadiness({
     sessionStatus:session.session_status,
     finalBillRequestedAt:session.final_bill_requested_at,
     pendingOrders:session.pending_orders,
     pendingOrderPayments:session.pending_order_payments,
     pendingPaymentRequests:session.pending_payment_requests,
+    cancelledOrdersMissingReasons:session.cancelled_orders_missing_reasons,
     grandTotal:session.grand_total,
     paidAmount:session.paid_amount,
     amountDue:session.amount_due
@@ -2377,49 +3422,88 @@ app.get('/api/admin/sessions/:id',...khataStaff,async(req,res)=>{
  if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
  try{
   const [[session]]=await pool.query(
-   `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,s.last_activity_at,s.last_extended_at,s.last_extended_by,s.ended_at,s.closed_at,
-    s.final_bill_requested_at,s.closed_by,s.closure_source,s.close_type,s.closure_reason,s.final_bill_snapshot,u.name closed_by_name,
+   `SELECT s.id session_id,s.table_id,t.table_name,s.status session_status,s.started_at,s.ended_at,
+    s.final_bill_requested_at,s.closed_by,s.closure_source,s.closure_reason,s.final_bill_snapshot,u.name closed_by_name,
     TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes,
-    TIMESTAMPDIFF(MINUTE,s.last_activity_at,NOW()) inactive_minutes,
     b.id bill_id,b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.amount_due,b.customer_id,b.paid_at,
     c.customer_name,c.mobile customer_mobile,
-    (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id) total_orders,
     pr.id payment_request_id,pr.method requested_method,pr.status payment_request_status,pr.reference,pr.customer_reference,pr.requested_at,
     pr.verified_at payment_verified_at,pr.rejection_reason payment_rejection_reason,
     (SELECT pp.id FROM payment_proofs pp WHERE pp.payment_request_id=pr.id ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id,
     (SELECT COUNT(*) FROM orders o WHERE o.session_id=s.id AND o.status NOT IN ('SERVED','CANCELLED')) pending_orders,
-    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')) pending_order_payments,
-    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.method='UPI' AND opr.status IN ('PENDING','SUBMITTED','VERIFYING')) pending_order_upi,
-    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.method='CASH' AND opr.status IN ('SUBMITTED','CASH_PENDING')) pending_order_cash,
-    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills b2 ON b2.session_id=pr2.session_id
-     WHERE pr2.session_id=s.id AND (pr2.status IN ('REQUESTED','PROOF_UPLOADED')
-      OR (pr2.status='AWAITING_METHOD' AND b2.amount_due>0))) pending_payment_requests,
-    (SELECT COUNT(*) FROM payment_requests pr2 WHERE pr2.session_id=s.id AND pr2.method='UPI' AND pr2.status IN ('REQUESTED','PROOF_UPLOADED')) pending_final_upi,
-    (SELECT COUNT(*) FROM payment_requests pr2 WHERE pr2.session_id=s.id AND pr2.method='CASH' AND pr2.status IN ('REQUESTED','PROOF_UPLOADED')) pending_final_cash,
-    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.session_id=s.id AND p.method='CASH' AND p.payment_type<>'KHATA') cash_received,
-    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.session_id=s.id AND p.method='UPI' AND p.payment_type<>'KHATA') upi_verified
+    (SELECT COUNT(*) FROM order_payment_requests opr WHERE opr.session_id=s.id AND opr.amount>0 AND opr.status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','FAILED','LATE_PAYMENT_REVIEW','EXPIRED')) pending_order_payments,
+    (SELECT COUNT(*) FROM payment_requests pr2 JOIN bills pb ON pb.session_id=pr2.session_id
+      WHERE pr2.session_id=s.id AND pb.grand_total>0 AND pb.amount_due>0
+       AND (
+        pr2.status IN ('AWAITING_METHOD','REQUESTED','PROOF_UPLOADED')
+        OR (pr2.status='DUE' AND NOT EXISTS(
+         SELECT 1 FROM customer_ledger l
+         WHERE l.bill_id=pb.id AND l.cafe_id=pb.cafe_id AND l.entry_type='BILL'
+        ))
+       )) pending_payment_requests
     FROM customer_sessions s JOIN cafe_tables t ON t.id=s.table_id JOIN bills b ON b.session_id=s.id
     LEFT JOIN customers c ON c.id=b.customer_id
     LEFT JOIN users u ON u.id=s.closed_by
     LEFT JOIN payment_requests pr ON pr.session_id=s.id
-    WHERE s.id=? AND b.cafe_id=?`,
+    WHERE s.id=? AND s.status<>'CLOSED' AND b.cafe_id=?`,
    [sessionId,req.user.cafe_id]
   );
   if(!session)return res.status(404).json({error:'Table session not found'});
   const [rows]=await pool.query(
-   `SELECT o.id,o.order_number,o.slip_no,o.status,o.notes,o.cancel_reason,o.created_at,oi.item_name,oi.quantity,oi.unit_price,oi.line_total
-    FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.session_id=? ORDER BY o.id,oi.id`,
+   `SELECT o.id,o.order_number,o.slip_no,o.status,o.notes,o.cancel_reason,o.created_at,
+    o.estimated_minutes,o.estimated_seconds,o.accepted_at,o.estimated_ready_at,o.timer_paused_at,
+    o.total_paused_seconds,o.ready_at,o.served_at,
+    UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
+    UNIX_TIMESTAMP(o.estimated_ready_at)*1000 estimated_ready_at_ms,
+    UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
+    UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms,
+    oi.item_name,oi.quantity,oi.unit_price,oi.line_total,mi.image_url
+    FROM orders o JOIN order_items oi ON oi.order_id=o.id
+    LEFT JOIN menu_items mi ON mi.id=oi.menu_item_id
+    WHERE o.session_id=? ORDER BY o.id,oi.id`,
    [sessionId]
   );
   const orders=new Map();
   for(const row of rows){
-   if(!orders.has(row.id))orders.set(row.id,{id:row.id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,notes:row.notes,cancel_reason:row.cancel_reason,created_at:row.created_at,items:[],total:0});
+   if(!orders.has(row.id))orders.set(row.id,{
+    id:row.id,order_number:row.order_number,slip_no:row.slip_no,status:row.status,
+    notes:row.notes,cancel_reason:row.cancel_reason,created_at:row.created_at,
+    estimated_minutes:row.estimated_minutes===null?null:Number(row.estimated_minutes),
+    estimated_seconds:Number(row.estimated_seconds||0),
+    accepted_at:row.accepted_at,estimated_ready_at:row.estimated_ready_at,
+    timer_paused_at:row.timer_paused_at,total_paused_seconds:Number(row.total_paused_seconds||0),
+    accepted_at_ms:Number(row.accepted_at_ms||0),
+    estimated_ready_at_ms:Number(row.estimated_ready_at_ms||0),
+    timer_paused_at_ms:Number(row.timer_paused_at_ms||0),
+    server_now_ms:Number(row.server_now_ms||0),
+    ready_at:row.ready_at,served_at:row.served_at,items:[],total:0
+   });
    const order=orders.get(row.id);
-   order.items.push({item_name:row.item_name,quantity:row.quantity,unit_price:row.unit_price,line_total:row.line_total});
+   order.items.push({item_name:row.item_name,quantity:Number(row.quantity),unit_price:Number(row.unit_price),line_total:Number(row.line_total),image_url:row.image_url||null});
    order.total+=Number(row.line_total);
   }
+  for(const order of orders.values()){
+   Object.assign(order,computeOrderProgress(order,order.server_now_ms,orderProgressMilestones));
+  }
+  const [historyRows]=await pool.query(
+   `SELECT h.order_id,h.old_status,h.new_status,h.changed_by,h.actor_type,h.reason,h.created_at,u.name changed_by_name
+    FROM order_status_history h LEFT JOIN users u ON u.id=h.changed_by
+    WHERE h.order_id IN (SELECT id FROM orders WHERE session_id=?) ORDER BY h.order_id,h.created_at,h.id`,
+   [sessionId]
+  );
+  for(const history of historyRows){
+   const order=orders.get(Number(history.order_id));
+   if(!order)continue;
+   order.timeline=order.timeline||[];
+   order.timeline.push({
+    old_status:history.old_status,new_status:history.new_status,
+    changed_by:history.changed_by?Number(history.changed_by):null,
+    changed_by_name:history.changed_by_name||null,actor_type:history.actor_type,
+    reason:history.reason,created_at:history.created_at
+   });
+  }
   const [orderPaymentRows]=await pool.query(
-   `SELECT opr.id,opr.order_id,o.order_number,opr.method,opr.status,opr.amount,opr.reference,
+   `SELECT opr.id,opr.checkout_id,opr.client_request_id,opr.order_id,o.order_number,opr.method,opr.status,opr.amount,opr.reference,
     opr.customer_reference,opr.requested_at,opr.submitted_at,opr.verified_at,opr.rejection_reason,
     (SELECT pp.id FROM payment_proofs pp WHERE pp.order_payment_request_id=opr.id
      ORDER BY pp.uploaded_at DESC,pp.id DESC LIMIT 1) proof_id
@@ -2427,11 +3511,29 @@ app.get('/api/admin/sessions/:id',...khataStaff,async(req,res)=>{
     WHERE opr.session_id=? ORDER BY opr.requested_at DESC,opr.id DESC`,
    [sessionId]
   );
+  const methodHistoryByRequest=new Map();
+  if(orderPaymentRows.length){
+   const requestIds=orderPaymentRows.map(request=>Number(request.id));
+   const [methodHistoryRows]=await pool.query(
+    `SELECT order_payment_request_id,previous_method,next_method,previous_status,
+     previous_reference,previous_customer_reference,change_reason,created_at
+     FROM order_payment_method_history
+     WHERE order_payment_request_id IN (${requestIds.map(()=>'?').join(',')})
+     ORDER BY created_at,id`,
+    requestIds
+   );
+   for(const history of methodHistoryRows){
+    const items=methodHistoryByRequest.get(Number(history.order_payment_request_id))||[];
+    items.push(history);
+    methodHistoryByRequest.set(Number(history.order_payment_request_id),items);
+   }
+  }
   const orderPaymentRequests=orderPaymentRows.map(request=>({
    ...request,
    id:Number(request.id),
    order_id:request.order_id===null?null:Number(request.order_id),
-   amount:Number(request.amount)
+   amount:Number(request.amount),
+   method_history:methodHistoryByRequest.get(Number(request.id))||[]
   }));
   const [paymentRows]=await pool.query(
    `SELECT p.id,p.payment_type,p.order_id,o.order_number,p.method,p.amount,p.external_reference,p.verified_at
@@ -2445,62 +3547,88 @@ app.get('/api/admin/sessions/:id',...khataStaff,async(req,res)=>{
    order_id:payment.order_id?Number(payment.order_id):null,
    amount:Number(payment.amount)
   }));
-  const closureReadiness=getSessionClosureReadiness({
-   sessionStatus:session.session_status,
-   finalBillRequestedAt:session.final_bill_requested_at,
-   pendingOrders:session.pending_orders,
-   pendingOrderPayments:session.pending_order_payments,
-   pendingPaymentRequests:session.pending_payment_requests,
-   pendingUpiPayments:Number(session.pending_order_upi)+Number(session.pending_final_upi),
-   pendingCashPayments:Number(session.pending_order_cash)+Number(session.pending_final_cash),
-   grandTotal:session.grand_total,
-   paidAmount:session.paid_amount,
-   amountDue:session.amount_due
-  });
-  session.inactivity_warning_minutes=sessionInactivityWarningMinutes;
-  session.inactivity_warning=Number(session.inactive_minutes)>=sessionInactivityWarningMinutes;
-  session.max_prep_minutes=maxOrderPrepMinutes;
+  const [ledgerRows]=await pool.query(
+   `SELECT l.id,l.entry_type,l.amount,l.description,l.created_by,l.created_at,l.idempotency_key,
+    u.name created_by_name
+    FROM customer_ledger l LEFT JOIN users u ON u.id=l.created_by
+    WHERE l.cafe_id=? AND (
+      l.bill_id=? OR l.order_id IN (SELECT id FROM orders WHERE session_id=?)
+    ) ORDER BY l.created_at,l.id`,
+   [req.user.cafe_id,session.bill_id,sessionId]
+  );
+  const khataEntries=ledgerRows.map(row=>({...row,id:Number(row.id),amount:Number(row.amount)}));
+  const sessionOrders=[...orders.values()];
+  const statusCounters={
+   total:sessionOrders.length,
+   served:sessionOrders.filter(order=>order.status==='SERVED').length,
+   active:sessionOrders.filter(order=>['NEW','ACCEPTED','PREPARING','READY'].includes(order.status)).length,
+   preparing:sessionOrders.filter(order=>order.status==='PREPARING').length,
+   ready:sessionOrders.filter(order=>order.status==='READY').length,
+   cancelled:sessionOrders.filter(order=>order.status==='CANCELLED').length,
+   new:sessionOrders.filter(order=>order.status==='NEW').length,
+   accepted:sessionOrders.filter(order=>order.status==='ACCEPTED').length
+  };
+  const cashReceived=payments.filter(payment=>payment.method==='CASH').reduce((sum,payment)=>sum+payment.amount,0);
+  const upiVerified=payments.filter(payment=>payment.method==='UPI').reduce((sum,payment)=>sum+payment.amount,0);
+  const khataCredit=khataEntries.filter(entry=>entry.entry_type==='BILL').reduce((sum,entry)=>sum+entry.amount,0);
+  const totalPaid=cashReceived+upiVerified;
+  const outstanding=Math.max(0,Number(session.grand_total||0)-totalPaid-khataCredit);
+  const pendingOrderPayments=orderPaymentRequests.filter(request=>
+   Number(request.amount)>0&&['PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING','FAILED','LATE_PAYMENT_REVIEW','EXPIRED'].includes(request.status)
+  );
+  const hasKhataBill=khataEntries.some(entry=>entry.entry_type==='BILL');
+  const pendingFinalPayment=Number(session.grand_total||0)>0&&Number(session.amount_due||0)>0&&(
+   ['AWAITING_METHOD','REQUESTED','PROOF_UPLOADED'].includes(session.payment_request_status)
+   ||session.payment_request_status==='DUE'&&!hasKhataBill
+  );
+  const pendingPayment=pendingOrderPayments.reduce((sum,request)=>sum+request.amount,0)+(pendingFinalPayment?Number(session.amount_due||0):0);
+  const reasons=[];
+  for(const order of sessionOrders){
+   if(order.status!=='SERVED'&&order.status!=='CANCELLED'){
+    reasons.push(`Order #${order.order_number||order.slip_no} is ${String(order.status).toLowerCase().replace(/\b\w/g,character=>character.toUpperCase())} and must be Delivered.`);
+   }
+   if(order.status==='CANCELLED'&&!String(order.cancel_reason||'').trim()){
+    reasons.push(`Order #${order.order_number||order.slip_no} is Cancelled but has no recorded reason.`);
+   }
+  }
+  for(const request of pendingOrderPayments){
+   reasons.push(`${request.method} payment ₹${request.amount.toFixed(2)} for ${request.order_number?'order #'+request.order_number:'this session'} is pending.`);
+  }
+  if(pendingFinalPayment){
+   reasons.push(`Final ${session.requested_method||'payment'} ₹${Number(session.amount_due||0).toFixed(2)} is pending verification.`);
+  }
+  if(Number(session.grand_total||0)>0&&outstanding>0){
+   reasons.push(`Outstanding balance is ₹${outstanding.toFixed(2)}.`);
+  }
+  const closureReadiness={
+   eligible:reasons.length===0,
+   zeroAmountEligible:Number(session.grand_total||0)===0&&Number(session.paid_amount||0)===0&&outstanding===0&&reasons.length===0,
+   reasons,pendingOrders:statusCounters.active,pendingOrderPayments:pendingOrderPayments.length,
+   pendingPaymentRequests:pendingFinalPayment?1:0,outstandingBalance:outstanding
+  };
+  if(typeof session.final_bill_snapshot==='string')session.final_bill_snapshot=JSON.parse(session.final_bill_snapshot);
   res.json({
    ...session,
-   total_orders:Number(session.total_orders),
-   cash_received:Number(session.cash_received),
-   upi_verified:Number(session.upi_verified),
    closure_readiness:closureReadiness,
-   orders:[...orders.values()],
+   orders:sessionOrders,
    order_payment_requests:orderPaymentRequests,
-   payments
+   payments,
+   khata_entries:khataEntries,
+   status_counters:statusCounters,
+   active_order_count:statusCounters.active,
+   completed_order_count:statusCounters.served,
+   cancelled_order_count:statusCounters.cancelled,
+   payment_summary:{
+    total_bill:Number(session.grand_total||0),
+    cash_received:cashReceived,
+    upi_verified:upiVerified,
+    khata_credit:khataCredit,
+    total_paid:totalPaid,
+    pending_payment:pendingPayment,
+    outstanding
+   }
   });
  }catch(error){console.error('Table session details lookup failed:',error);res.status(500).json({error:'Could not load table session details'});}
-});
-
-app.post('/api/admin/sessions/:id/extend',...admin,async(req,res)=>{
- const sessionId=Number(req.params.id);
- if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
- const conn=await pool.getConnection();
- let transaction=false;
- try{
-  await conn.beginTransaction();transaction=true;
-  const [[session]]=await conn.query(
-   `SELECT s.id,s.status FROM customer_sessions s
-    JOIN cafe_tables t ON t.id=s.table_id
-    WHERE s.id=? AND t.cafe_id=? FOR UPDATE`,
-   [sessionId,req.user.cafe_id]
-  );
-  if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
-  if(session.status==='CLOSED'){await conn.rollback();transaction=false;return res.status(409).json({error:'A closed session cannot be extended'});}
-  await conn.query(
-   'UPDATE customer_sessions SET last_activity_at=NOW(),last_extended_at=NOW(),last_extended_by=? WHERE id=?',
-   [req.user.id,sessionId]
-  );
-  const [[activity]]=await conn.query('SELECT last_activity_at,last_extended_at FROM customer_sessions WHERE id=?',[sessionId]);
-  await conn.commit();transaction=false;
-  io.to(`staff:${Number(req.user.cafe_id)}`).emit('session:activity_extended',{session_id:sessionId});
-  res.json({ok:true,...activity});
- }catch(error){
-  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Session extension rollback failed:',rollbackError)}}
-  console.error('Manual session extension failed:',error);
-  res.status(500).json({error:'Could not extend this session'});
- }finally{conn.release();}
 });
 
 app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
@@ -2508,14 +3636,17 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
  if(!Number.isSafeInteger(tableId)||tableId<1)return res.status(400).json({error:'Invalid table ID'});
  try{
   const [rows]=await pool.query(
-   `SELECT s.id session_id,s.status session_status,s.started_at,s.ended_at,
+   `SELECT s.id session_id,s.status session_status,s.started_at,s.ended_at,t.table_name,
     s.closed_by,s.closure_source,s.closure_reason,s.final_bill_snapshot,u.name closed_by_name,
     TIMESTAMPDIFF(MINUTE,s.started_at,COALESCE(s.ended_at,NOW())) session_duration_minutes,
+    b.id bill_id,b.customer_id,c.customer_name,c.mobile customer_mobile,
     b.subtotal,b.tax_amount,b.discount,b.grand_total,b.payment_status,b.payment_method,b.paid_amount,b.paid_at,
     o.id order_id,o.order_number,o.status order_status,o.created_at order_created_at,
-    oi.item_name,oi.quantity,oi.line_total
+    oi.item_name,oi.quantity,oi.unit_price,oi.line_total
     FROM customer_sessions s JOIN bills b ON b.session_id=s.id
+    JOIN cafe_tables t ON t.id=s.table_id
     LEFT JOIN users u ON u.id=s.closed_by
+    LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=b.cafe_id
     LEFT JOIN orders o ON o.session_id=s.id
     LEFT JOIN order_items oi ON oi.order_id=o.id
     WHERE s.table_id=? ORDER BY s.started_at DESC,o.id DESC,oi.id`,
@@ -2526,6 +3657,8 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
    let session=sessions.get(row.session_id);
    if(!session){
     session={session_id:row.session_id,session_status:row.session_status,started_at:row.started_at,ended_at:row.ended_at,
+     table_name:row.table_name,bill_id:Number(row.bill_id),customer_id:row.customer_id,
+     customer_name:row.customer_name,customer_mobile:row.customer_mobile,
      session_duration_minutes:Number(row.session_duration_minutes||0),closed_by:row.closed_by,
      closed_by_name:row.closed_by_name,closure_source:row.closure_source,closure_reason:row.closure_reason,
      final_bill_snapshot:row.final_bill_snapshot,payments:[],
@@ -2536,7 +3669,7 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
    if(row.order_id){
     let order=session.orders.find(item=>item.id===row.order_id);
     if(!order){order={id:row.order_id,order_number:row.order_number,status:row.order_status,created_at:row.order_created_at,items:[],total:0};session.orders.push(order);}
-    if(row.item_name){order.items.push({item_name:row.item_name,quantity:row.quantity,line_total:row.line_total});order.total+=Number(row.line_total);}
+    if(row.item_name){order.items.push({item_name:row.item_name,quantity:Number(row.quantity),unit_price:Number(row.unit_price),line_total:Number(row.line_total)});order.total+=Number(row.line_total);}
    }
   }
   const sessionRows=[...sessions.values()];
@@ -2559,6 +3692,22 @@ app.get('/api/admin/tables/:id/history',...staff,async(req,res)=>{
      external_reference:payment.external_reference,
      verified_at:payment.verified_at
     });
+   }
+   for(const session of sessionRows){
+    const saved=typeof session.final_bill_snapshot==='string'
+     ?JSON.parse(session.final_bill_snapshot||'{}')
+     :session.final_bill_snapshot||{};
+    const cashReceived=session.payments.filter(payment=>payment.payment_type!=='KHATA'&&payment.method==='CASH')
+     .reduce((sum,payment)=>sum+payment.amount,0);
+    const upiVerified=session.payments.filter(payment=>payment.payment_type!=='KHATA'&&payment.method==='UPI')
+     .reduce((sum,payment)=>sum+payment.amount,0);
+    session.final_bill_snapshot=saved;
+    session.payment_summary={
+     ...(saved.payment_summary||{}),
+     cash_received:cashReceived,
+     upi_verified:upiVerified,
+     outstanding_balance:Math.max(0,Number(session.grand_total||0)-Number(session.paid_amount||0))
+    };
    }
   }
   res.json(sessionRows);
@@ -2970,10 +4119,9 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
    return res.status(409).json({error:'Payment cannot exceed the current outstanding balance'});
   }
   const [dueBills]=await conn.query(
-   `SELECT b.id,b.session_id,b.paid_amount,b.amount_due
-    FROM bills b JOIN customer_sessions s ON s.id=b.session_id
-    WHERE b.cafe_id=? AND b.customer_id=? AND b.payment_status IN ('DUE','PARTIAL')
-    ORDER BY b.created_at,b.id FOR UPDATE`,
+   `SELECT id,session_id,paid_amount,amount_due FROM bills
+    WHERE cafe_id=? AND customer_id=? AND payment_status IN ('DUE','PARTIAL')
+    ORDER BY created_at,id FOR UPDATE`,
    [cafeId,customerId]
   );
   const sessionIdByBillId=new Map(dueBills.map(bill=>[Number(bill.id),Number(bill.session_id)]));
@@ -2997,6 +4145,7 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
     `Payment received · ${method}${externalReference?` · Ref ${externalReference}`:''}`,
     idempotencyKey,req.user.id]
   );
+  const closures=[];
   for(const allocation of allocations){
    await conn.query(
     `UPDATE bills SET paid_amount=?,amount_due=?,payment_status=?,payment_method=NULL,
@@ -3006,14 +4155,12 @@ app.post('/api/customers/:id/receive-payment',...khataStaff,async(req,res)=>{
    );
    const sessionId=sessionIdByBillId.get(Number(allocation.id));
    if(Number(allocation.amount_due)===0&&sessionId){
-    await conn.query(
-     "UPDATE customer_sessions SET status='ACTIVE',final_bill_requested_at=NULL WHERE id=? AND status<>'CLOSED'",
-     [sessionId]
-    );
+    if(closure.closed)closures.push(closure);
    }
   }
   await conn.commit();transaction=false;
-  res.json({ok:true,payment_id:payment.insertId,amount,balance:money(balance-amount),closed_sessions:0});
+  closures.forEach(publishSessionClosure);
+  res.json({ok:true,payment_id:payment.insertId,amount,balance:money(balance-amount),closed_sessions:closures.length});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Customer payment rollback failed:',rollbackError)}}
   console.error('Customer Khata payment failed:',error);
@@ -3069,11 +4216,8 @@ app.post('/api/admin/payments/:id/verify',...admin,async(req,res)=>{
    "UPDATE bills SET payment_status='PAID',payment_method=?,paid_amount=paid_amount+?,amount_due=0,paid_at=NOW() WHERE session_id=? AND cafe_id=?",
    [request.method,amount,request.session_id,request.cafe_id]
   );
-  await conn.query(
-   "UPDATE customer_sessions SET status='ACTIVE',final_bill_requested_at=NULL WHERE id=? AND status<>'CLOSED'",
-   [request.session_id]
-  );
-  const resolvedNotifications=await resolveStaffNotifications(conn,{
+  const closure=await closeSessionIfEligible(conn,Number(request.session_id),{source:'AUTO'});
+  const resolvedNotifications=closure.closed?[]:await resolveStaffNotifications(conn,{
    cafeId:Number(request.cafe_id),
    sessionId:Number(request.session_id),
    types:['BILL_REQUESTED','UPI_PAYMENT_REQUESTED','CASH_PAYMENT_REQUESTED']
@@ -3081,18 +4225,14 @@ app.post('/api/admin/payments/:id/verify',...admin,async(req,res)=>{
   await conn.commit();
   transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
+  publishSessionClosure(closure);
   io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
    payment_request_id:Number(request.id),
    session_id:Number(request.session_id),
    method:request.method,
    amount
   });
-  io.to(`customer-session:${Number(request.session_id)}`).emit('payment:confirmed',{
-   session_id:Number(request.session_id),
-   method:request.method,
-   amount
-  });
-  res.json({ok:true,verified_amount:amount,session_closed:false});
+  res.json({ok:true,verified_amount:amount,session_closed:closure.closed});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Payment verification rollback failed:',rollbackError)}}
   console.error('Payment verification failed:',error);
@@ -3133,190 +4273,210 @@ app.post('/api/admin/payments/:id/reject',...admin,async(req,res)=>{
  }finally{conn.release();}
 });
 
-app.get('/api/admin/order-payments/:id',...admin,async(req,res)=>{
- const requestId=Number(req.params.id);
- if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
- try{
-  const [[request]]=await pool.query(
-   `SELECT p.id,p.cafe_id,p.session_id,p.client_token,p.client_request_id,p.method,p.status,p.amount,
-    p.items,p.order_number,p.customer_reference,p.created_at,p.submitted_at,p.verified_by,p.verified_at,
-    s.session_code,s.status session_status,t.table_name,b.grand_total,b.paid_amount,b.amount_due,b.customer_id,
-    c.customer_name,c.mobile,
-    (SELECT COALESCE(SUM(l.amount),0) FROM customer_ledger l
-     WHERE l.cafe_id=p.cafe_id AND l.customer_id=b.customer_id) customer_balance
-    FROM order_payment_requests p
-    JOIN customer_sessions s ON s.id=p.session_id
-    JOIN cafe_tables t ON t.id=s.table_id
-    LEFT JOIN bills b ON b.session_id=s.id
-    LEFT JOIN customers c ON c.id=b.customer_id AND c.cafe_id=p.cafe_id
-    WHERE p.id=? AND p.cafe_id=?`,
-   [requestId,req.user.cafe_id]
-  );
-  if(!request)return res.status(404).json({error:'Order payment request not found'});
-  const items=parseOrderPaymentItems(request.items);
-  const itemIds=[...new Set(items.map(item=>Number(item.menu_item_id)).filter(Number.isSafeInteger))];
-  const [images]=itemIds.length
-   ?await pool.query(`SELECT id,image_url FROM menu_items WHERE id IN (${itemIds.map(()=>'?').join(',')})`,itemIds)
-   :[[]];
-  const imageById=new Map(images.map(item=>[Number(item.id),item.image_url]));
-  const [paymentRows]=await pool.query(
-   `SELECT COALESCE(SUM(CASE WHEN method='CASH' THEN amount ELSE 0 END),0) cash_received,
-    COALESCE(SUM(CASE WHEN method='UPI' THEN amount ELSE 0 END),0) upi_verified
-    FROM payments WHERE session_id=? AND payment_type IN ('SESSION','ORDER')`,
-   [request.session_id]
-  );
-  const [[pendingOrder]]=await pool.query(
-   `SELECT COALESCE(SUM(amount),0) amount
-    FROM order_payment_requests WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')`,
-   [request.session_id]
-  );
-  const [[pendingFinal]]=await pool.query(
-   `SELECT IF(pr.status IN ('REQUESTED','PROOF_UPLOADED'),b.amount_due,0) amount
-    FROM bills b LEFT JOIN payment_requests pr ON pr.session_id=b.session_id
-    WHERE b.session_id=?`,
-   [request.session_id]
-  );
-  const pendingPayment=Math.round((Number(pendingOrder.amount||0)+Number(pendingFinal?.amount||0))*100)/100;
-  const finalBill=Number(request.grand_total||0);
-  res.json({
-   request:{
-    id:Number(request.id),session_id:Number(request.session_id),session_code:request.session_code,
-    table_name:request.table_name,order_number:request.order_number,method:request.method,status:request.status,
-    amount:Number(request.amount),items:items.map(item=>({...item,image_url:imageById.get(Number(item.menu_item_id))||null})),
-    customer_id:request.customer_id?Number(request.customer_id):null,
-    customer_name:request.customer_name||null,customer_mobile:request.mobile||null,
-    customer_balance:Number(request.customer_balance||0),
-    created_at:request.created_at,submitted_at:request.submitted_at,
-    customer_reference:request.customer_reference
-   },
-   summary:{
-    total_orders:Number(request.order_number?1:0),
-    final_bill:finalBill,
-    cash_received:Number(paymentRows[0].cash_received||0),
-    upi_verified:Number(paymentRows[0].upi_verified||0),
-    pending_payment:pendingPayment,
-    outstanding:Number(request.amount_due||0)
-   },
-   max_prep_minutes:maxOrderPrepMinutes
-  });
- }catch(error){
-  console.error('Order payment details lookup failed:',error);
-  res.status(500).json({error:'Could not load order payment details'});
- }
+app.get('/api/admin/order-payments/pending',...admin,async(req,res)=>{
+ const [rows]=await pool.query(
+  `SELECT opr.id attempt_id,opr.checkout_id,opr.cafe_id,opr.session_id,opr.method,opr.status,
+   opr.reference,opr.customer_reference,opr.amount,opr.requested_at,opr.submitted_at,
+   opr.verified_at,opr.rejection_reason,opr.cancelled_at,opr.late_payment_at,
+   opr.order_id,opr.order_number,t.table_name,
+   (SELECT GROUP_CONCAT(DISTINCT c.customer_name SEPARATOR ', ')
+    FROM customer_sessions cs JOIN bills b ON b.session_id=cs.id
+    JOIN customers c ON c.id=b.customer_id AND c.cafe_id=?
+    WHERE cs.id=opr.session_id) customer_name
+   FROM order_payment_requests opr
+   JOIN cafe_tables t ON t.id=opr.table_id
+   WHERE opr.cafe_id=? AND opr.status IN
+    ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING')
+   ORDER BY opr.requested_at DESC,opr.id DESC`,
+  [req.user.cafe_id,req.user.cafe_id]
+ );
+ res.json({order_payment_requests:rows.map(row=>({
+  ...row,
+  id:Number(row.attempt_id),
+  session_id:row.session_id?Number(row.session_id):null,
+  order_id:row.order_id?Number(row.order_id):null,
+  amount:Number(row.amount)
+ }))});
 });
 
 app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
  const requestId=Number(req.params.id);
  if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
- const prepMinutes=parsePreparationMinutes(req.body?.prep_minutes??req.body?.estimated_minutes,maxOrderPrepMinutes);
- if(prepMinutes===null){
-  return res.status(400).json({error:`Set a whole preparation time from 1 to ${maxOrderPrepMinutes} minutes`});
- }
- const idempotencyKey=String(req.body?.idempotency_key||'');
- if(idempotencyKey&&!/^[0-9a-f-]{36}$/i.test(idempotencyKey))return res.status(400).json({error:'Invalid idempotency key'});
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();transaction=true;
+  const [[attempt]]=await conn.query(
+   'SELECT table_id FROM order_payment_requests WHERE id=? AND cafe_id=?',
+   [requestId,req.user.cafe_id]
+  );
+  if(!attempt){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
+  await conn.query(
+   'SELECT id FROM cafe_tables WHERE id=? AND cafe_id=? FOR UPDATE',
+   [attempt.table_id,req.user.cafe_id]
+  );
   const [[request]]=await conn.query(
-   `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,t.table_name
-    FROM order_payment_requests p JOIN customer_sessions s ON s.id=p.session_id
-    JOIN cafe_tables t ON t.id=s.table_id
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at,s.session_code,t.table_name,t.id table_id
+    FROM order_payment_requests p LEFT JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=p.table_id
     WHERE p.id=? AND p.cafe_id=? FOR UPDATE`,
    [requestId,req.user.cafe_id]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Order payment request not found'});}
-  if(['VERIFIED','RECEIVED','CREDITED','NOT_REQUIRED'].includes(request.status)&&request.order_id){
+  if(!request.billing_snapshot){
+   const [[savedSnapshot]]=await conn.query(
+    `SELECT snapshot FROM billing_order_snapshots
+     WHERE order_payment_request_id=? OR checkout_id=? ORDER BY id DESC LIMIT 1`,
+    [request.id,request.checkout_id]
+   );
+   if(savedSnapshot?.snapshot){
+    request.billing_snapshot=savedSnapshot.snapshot;
+    await conn.query('UPDATE order_payment_requests SET billing_snapshot=? WHERE id=?',[savedSnapshot.snapshot,request.id]);
+   }
+  }
+  if(['VERIFIED','RECEIVED','KHATA_APPROVED','NO_PAYMENT_REQUIRED'].includes(request.status)&&request.order_id){
    await conn.commit();transaction=false;
    return res.json({ok:true,duplicate:true,order_id:Number(request.order_id),order_number:request.order_number});
   }
-  const amountPaise=parsePaise(request.amount);
-  const zeroAmount=amountPaise===0;
-  const pendingStatus=zeroAmount
-   ?request.status==='NOT_REQUIRED'
-   :request.method==='CASH'?['CASH_PENDING','SUBMITTED'].includes(request.status):request.status==='SUBMITTED';
-  if(!pendingStatus||request.session_status!=='ACTIVE'||request.final_bill_requested_at){
-   await conn.rollback();transaction=false;return res.status(409).json({error:'Only a pending order payment for an active session can be verified'});
+  const pendingStatus=request.method==='CASH'
+   ?['CASH_PENDING','SUBMITTED'].includes(request.status)
+   :request.method==='UPI'&&request.status==='SUBMITTED';
+  if(!pendingStatus||(request.session_id&&(request.session_status!=='ACTIVE'||request.final_bill_requested_at))){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Only a pending payment attempt can be verified'});
   }
   const amount=money(request.amount);
-  if(amountPaise===null||amountPaise<0){await conn.rollback();transaction=false;return res.status(409).json({error:'The saved order amount is invalid'});}
-  let receivedPaise=amountPaise;
-  let customerId=null;
-  let creditPaise=0;
-  const addToKhata=req.body?.add_remaining_to_khata===true;
-  if(zeroAmount){
-   receivedPaise=0;
-   if(addToKhata){await conn.rollback();transaction=false;return res.status(400).json({error:'A zero-value order cannot create a Khata credit'});}
-  }else if(request.method==='CASH'){
-   const receipt=validateCashReceipt(req.body?.received_amount,request.amount);
-   if(!receipt.valid&&receipt.reason==='invalid_amount'){await conn.rollback();transaction=false;return res.status(400).json({error:'Enter the cash amount actually received using up to two decimal places'});}
-   if(!receipt.valid&&receipt.reason==='overpayment'){await conn.rollback();transaction=false;return res.status(409).json({error:'Cash received cannot exceed the order total'});}
-   if(!receipt.valid&&receipt.reason==='invalid_total'){await conn.rollback();transaction=false;return res.status(409).json({error:'The saved order amount is invalid'});}
-   if(receipt.reason==='underpayment'){
-    if(!addToKhata){await conn.rollback();transaction=false;return res.status(409).json({error:'Add the remaining amount to Customer Khata with explicit confirmation to accept a partial cash payment'});}
-    if(req.body?.confirmed!==true){await conn.rollback();transaction=false;return res.status(400).json({error:'Confirm the remaining amount will be added to Customer Khata'});}
-    customerId=Number(req.body?.customer_id);
-    if(!Number.isSafeInteger(customerId)||customerId<1){await conn.rollback();transaction=false;return res.status(400).json({error:'Choose a verified customer account before adding the remaining amount to Khata'});}
-    receivedPaise=receipt.receivedPaise;
-    creditPaise=receipt.totalPaise-receivedPaise;
-   }else{
-    if(addToKhata){await conn.rollback();transaction=false;return res.status(400).json({error:'There is no remaining order amount to add to Khata'});}
-    receivedPaise=receipt.receivedPaise;
-   }
-  }else if(addToKhata){
+  if(amount<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Cannot verify a zero-value order payment'});}
+  const confirmedAmount=Number(request.method==='CASH'?req.body?.received_amount:req.body?.verified_amount);
+  if(!Number.isFinite(confirmedAmount)||confirmedAmount<0){
    await conn.rollback();transaction=false;
-   return res.status(400).json({error:'Customer Khata can only cover a cash order remainder'});
+   return res.status(400).json({error:request.method==='CASH'?'Enter the cash amount physically received':'Enter the amount verified in the bank/UPI account'});
   }
-  const receivedAmount=receivedPaise/100;
-  const amountDue=creditPaise/100;
-  const order=await createVerifiedOrder(conn,request,req.user.id,prepMinutes);
-  if(amountDue>0){
+  const cashWithKhata=request.method==='CASH'&&req.body?.khata_customer_id!==undefined;
+  const khataDue=cashWithKhata?money(amount-confirmedAmount):0;
+  if(cashWithKhata&&(confirmedAmount<=0||khataDue<=0)){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'Cash plus Khata must include a positive cash payment and a positive outstanding amount'});
+  }
+  if(cashWithKhata&&khataDue>0){
+   const khataCustomerId=Number(req.body.khata_customer_id);
+   if(!Number.isSafeInteger(khataCustomerId)||khataCustomerId<1){
+    await conn.rollback();transaction=false;
+    return res.status(400).json({error:'Choose a customer Khata account for the remaining due'});
+   }
+   const [[billingLatest]]=await conn.query(
+    'SELECT config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',
+    [request.cafe_id]
+   );
+   const billingConfig=billingLatest
+    ?typeof billingLatest.config==='string'?JSON.parse(billingLatest.config):billingLatest.config
+    :{};
+   if(billingConfig.khata_enabled===false){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'Khata credit is disabled by the cafe'});
+   }
    const [[customer]]=await conn.query(
     'SELECT id FROM customers WHERE id=? AND cafe_id=? FOR UPDATE',
-    [customerId,request.cafe_id]
+    [khataCustomerId,request.cafe_id]
    );
-   if(!customer){await conn.rollback();transaction=false;return res.status(404).json({error:'Customer account not found for this cafe'});}
+   if(!customer){
+    await conn.rollback();transaction=false;
+    return res.status(404).json({error:'Customer Khata account not found'});
+   }
+   const creditLimitPaise=billingConfig.khata_credit_limit_paise==null
+    ?null:Number(billingConfig.khata_credit_limit_paise);
+   if(creditLimitPaise!==null&&Number.isFinite(creditLimitPaise)&&creditLimitPaise>=0){
+    const [[balance]]=await conn.query(
+     'SELECT COALESCE(SUM(amount),0) outstanding FROM customer_ledger WHERE cafe_id=? AND customer_id=?',
+     [request.cafe_id,khataCustomerId]
+    );
+    if(money(balance.outstanding)+khataDue>money(creditLimitPaise/100)){
+     await conn.rollback();transaction=false;
+     return res.status(409).json({error:'This order would exceed the customer Khata credit limit'});
+    }
+   }
+  }else if(request.method==='CASH'&&paiseFromNumber(confirmedAmount)<paiseFromNumber(amount)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:`Cash received cannot be less than the payable amount of ${money(amount).toFixed(2)}. Add the remaining amount to Khata.`});
+  }else if(request.method==='UPI'&&paiseFromNumber(confirmedAmount)!==paiseFromNumber(amount)){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:`The confirmed amount must match the payable amount of ${money(amount).toFixed(2)}`});
   }
+  const estimatedMinutes=Number(req.body?.estimated_minutes);
+  const estimatedSeconds=req.body?.estimated_seconds===undefined?0:Number(req.body.estimated_seconds);
+  const estimatedDurationSeconds=estimatedMinutes*60+estimatedSeconds;
+  if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+    ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+    ||estimatedDurationSeconds<1||estimatedDurationSeconds>14400){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'Set a preparation duration from 1 second to 4 hours'});
+  }
+  const session=await createOrJoinSessionForConfirmedOrder(conn,request.table_id);
+  request.session_id=Number(session.id);
+  await conn.query('UPDATE order_payment_requests SET session_id=? WHERE id=?',[session.id,request.id]);
+  const order=await createVerifiedOrder(conn,request,req.user.id,estimatedMinutes,estimatedSeconds);
   await conn.query(
    'INSERT INTO session_ordering_clients(session_id,client_token) VALUES(?,?) ON DUPLICATE KEY UPDATE id=id',
    [request.session_id,request.client_token]
   );
-  if(receivedPaise>0){
-   await conn.query(
-    `INSERT INTO payments(cafe_id,session_id,payment_type,idempotency_key,external_reference,method,amount,reference,order_payment_request_id,order_id,verified_by,verified_at)
-     VALUES(?,?,'ORDER',?,?,?,?,?,?,?,?,NOW())`,
-    [
-     request.cafe_id,request.session_id,idempotencyKey||request.client_request_id,request.customer_reference,
-     request.method,receivedAmount,request.reference,request.id,order.orderId,req.user.id
-    ]
-   );
-  }
   await conn.query(
-   `UPDATE bills SET customer_id=COALESCE(?,customer_id),amount_due=GREATEST(grand_total-(paid_amount+?),0),
-    payment_status=CASE WHEN grand_total=0 THEN 'NOT_REQUIRED'
-     WHEN paid_amount+?>=grand_total THEN 'PAID'
-     WHEN paid_amount+?>0 THEN 'PARTIAL'
-     WHEN ?>0 THEN 'DUE' ELSE 'UNPAID' END,
-    payment_method=IF(? > 0,?,payment_method),paid_at=IF(paid_amount+?>=grand_total,NOW(),paid_at),
+   `INSERT INTO payments(cafe_id,session_id,payment_type,idempotency_key,external_reference,method,amount,reference,order_payment_request_id,order_id,verified_by,verified_at)
+    VALUES(?,?,'ORDER',?,?,?,?,?,?,?,?,NOW())`,
+   [
+    request.cafe_id,request.session_id,request.client_request_id,request.customer_reference,
+    request.method,request.method==='CASH'?money(confirmedAmount):amount,request.reference,request.id,order.orderId,req.user.id
+   ]
+  );
+  const paymentAmount=request.method==='CASH'&&!cashWithKhata?amount:request.method==='CASH'?money(confirmedAmount):amount;
+  const changeReturned=request.method==='CASH'?money(Math.max(0,confirmedAmount-amount)):0;
+  await conn.query(
+   `UPDATE bills SET amount_due=GREATEST(grand_total-(paid_amount+?),0),
+    payment_status=CASE WHEN paid_amount+?>=grand_total THEN 'PAID'
+     WHEN paid_amount+?>0 THEN 'PARTIAL' ELSE 'UNPAID' END,
+    payment_method=?,paid_at=IF(paid_amount+?>=grand_total,NOW(),paid_at),
     paid_amount=paid_amount+?
     WHERE session_id=? AND cafe_id=?`,
-   [amountDue>0?customerId:null,receivedAmount,receivedAmount,receivedAmount,amountDue,receivedAmount,request.method,receivedAmount,receivedAmount,request.session_id,request.cafe_id]
+   [paymentAmount,paymentAmount,paymentAmount,request.method,paymentAmount,paymentAmount,request.session_id,request.cafe_id]
   );
-  if(amountDue>0){
-   const amountDueValue=(creditPaise/100).toFixed(2);
+  if(cashWithKhata&&khataDue>0){
+   const khataCustomerId=Number(req.body.khata_customer_id);
+   const [[bill]]=await conn.query(
+    'SELECT id,customer_id FROM bills WHERE session_id=? AND cafe_id=? FOR UPDATE',
+    [request.session_id,request.cafe_id]
+   );
+   if(!bill){throw new Error('The table bill could not be found for the Khata balance');}
+   if(bill.customer_id&&Number(bill.customer_id)!==khataCustomerId){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'This table session is already assigned to another Khata customer'});
+   }
+   const [[existingEntry]]=await conn.query(
+    "SELECT id,customer_id FROM customer_ledger WHERE cafe_id=? AND bill_id=? AND entry_type='BILL' FOR UPDATE",
+    [request.cafe_id,bill.id]
+   );
+   if(existingEntry&&Number(existingEntry.customer_id)!==khataCustomerId){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'This table bill is already assigned to another Khata customer'});
+   }
+   if(existingEntry){
+    await conn.query(
+     'UPDATE customer_ledger SET amount=amount+?,description=CONCAT(description,?) WHERE id=?',
+     [khataDue,` · Cash order due ${order.orderNumber}`,existingEntry.id]
+    );
+   }else{
+    await conn.query(
+     `INSERT INTO customer_ledger(cafe_id,customer_id,entry_type,bill_id,amount,description,created_by)
+      VALUES(?,?,'BILL',?,?,?,?)`,
+     [request.cafe_id,khataCustomerId,bill.id,khataDue,`Cash order due · ${request.table_name}`,req.user.id]
+    );
+   }
    await conn.query(
-    `INSERT INTO customer_ledger(cafe_id,customer_id,entry_type,order_id,amount,description,idempotency_key,created_by)
-     VALUES(?,?,'BILL',?,?,?, ?,?)`,
-    [request.cafe_id,customerId,order.orderId,amountDueValue,
-     `Order ${request.order_number} · Cash received ${receivedAmount.toFixed(2)} · Outstanding added to Khata`,
-     request.client_request_id,req.user.id]
+    'UPDATE bills SET customer_id=?,amount_due=GREATEST(grand_total-paid_amount,0) WHERE id=?',
+    [khataCustomerId,bill.id]
    );
   }
-  const requestStatus=zeroAmount?'NOT_REQUIRED':amountDue>0?'CREDITED':request.method==='CASH'?'RECEIVED':'VERIFIED';
   await conn.query(
    `UPDATE order_payment_requests SET status=?,order_id=?,verified_by=?,verified_at=NOW(),rejection_reason=NULL
     WHERE id=? AND status=?`,
-   [requestStatus,order.orderId,req.user.id,request.id,request.status]
+   [request.method==='CASH'?'RECEIVED':'VERIFIED',order.orderId,req.user.id,request.id,request.status]
   );
   const resolvedNotifications=await resolveStaffNotifications(conn,{
    cafeId:Number(request.cafe_id),
@@ -3325,34 +4485,45 @@ app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
   });
   await conn.commit();transaction=false;
   publishNotificationChanges('notification:resolved',resolvedNotifications);
-  publishOrderEvent('order:created',request.session_id,{
+  publishOrderEvent('order:created',session.id,{
    order_id:order.orderId,
-   session_id:Number(request.session_id),
+   session_id:Number(session.id),
    slip_no:order.slipNo,
    order_number:order.orderNumber,
-   status:'ACCEPTED'
-  });
-  publishOrderEvent('order:accepted',request.session_id,{
-   order_id:order.orderId,
-   session_id:Number(request.session_id),
-   slip_no:order.slipNo,
    status:'ACCEPTED',
-   estimated_minutes:prepMinutes
+   estimated_minutes:estimatedMinutes,
+   estimated_seconds:estimatedSeconds,
+   estimated_seconds:estimatedSeconds
+  });
+  publishOrderEvent('order:accepted',session.id,{
+   order_id:order.orderId,session_id:Number(session.id),slip_no:order.slipNo,
+   order_number:order.orderNumber,status:'ACCEPTED',estimated_minutes:estimatedMinutes,
+   estimated_seconds:estimatedSeconds
+  });
+  publishOrderEvent('order:progress',session.id,{
+   order_id:order.orderId,session_id:Number(session.id),slip_no:order.slipNo,
+   order_number:order.orderNumber,status:'ACCEPTED',estimated_minutes:estimatedMinutes,
+   estimated_seconds:estimatedSeconds
   });
   io.to(`staff:${Number(request.cafe_id)}`).emit('payment:confirmed',{
    order_payment_request_id:Number(request.id),
    order_id:order.orderId,
-   session_id:Number(request.session_id),
+   session_id:Number(session.id),
    method:request.method,
-   amount
+   amount:paymentAmount,
+   khata_due:khataDue
   });
   res.json({
    ok:true,
-   verified_amount:receivedAmount,
-   amount_due:amountDue,
-   payment_status:requestStatus,
+   verified_amount:paymentAmount,
+   khata_due:khataDue,
+   change_returned:changeReturned,
+   payment_status:request.method==='CASH'?'RECEIVED':'VERIFIED',
    order_id:order.orderId,
-   order_number:order.orderNumber
+   order_number:order.orderNumber,
+   session_code:session.session_code,
+   order_status:'ACCEPTED',
+   estimated_minutes:estimatedMinutes
   });
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order payment verification rollback failed:',rollbackError)}}
@@ -3362,18 +4533,175 @@ app.post('/api/admin/order-payments/:id/verify',...admin,async(req,res)=>{
  }finally{conn.release();}
 });
 
+app.post('/api/admin/order-payments/:id/approve-khata',...admin,async(req,res)=>{
+ const requestId=Number(req.params.id),customerId=Number(req.body?.customer_id);
+ if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
+ if(!Number.isSafeInteger(customerId)||customerId<1)return res.status(400).json({error:'Choose a customer Khata account'});
+ if(req.body?.confirmed!==true)return res.status(400).json({error:'Confirm that this order should be charged to the selected customer Khata'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[attempt]]=await conn.query(
+   'SELECT table_id FROM order_payment_requests WHERE id=? AND cafe_id=?',
+   [requestId,customerCafeId(req.user)]
+  );
+  if(!attempt){await conn.rollback();transaction=false;return res.status(404).json({error:'Khata order request not found'});}
+  await conn.query(
+   'SELECT id FROM cafe_tables WHERE id=? AND cafe_id=? FOR UPDATE',
+   [attempt.table_id,customerCafeId(req.user)]
+  );
+  const [[request]]=await conn.query(
+   `SELECT p.*,s.status session_status,s.final_bill_requested_at,t.table_name
+    FROM order_payment_requests p
+    LEFT JOIN customer_sessions s ON s.id=p.session_id
+    JOIN cafe_tables t ON t.id=p.table_id
+    WHERE p.id=? AND p.cafe_id=? FOR UPDATE`,
+   [requestId,customerCafeId(req.user)]
+  );
+  if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Khata order request not found'});}
+  if(request.status==='KHATA_APPROVED'&&request.order_id){
+   await conn.commit();transaction=false;
+   return res.json({ok:true,duplicate:true,order_id:Number(request.order_id),order_number:request.order_number});
+  }
+  if(request.method!=='KHATA'||request.status!=='KHATA_PENDING'
+    ||(request.session_id&&(request.session_status!=='ACTIVE'||request.final_bill_requested_at))){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'Only a pending Khata request can be approved'});
+  }
+  const estimatedMinutes=Number(req.body?.estimated_minutes);
+  const estimatedSeconds=req.body?.estimated_seconds===undefined?0:Number(req.body.estimated_seconds);
+  const estimatedDurationSeconds=estimatedMinutes*60+estimatedSeconds;
+  if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+    ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+    ||estimatedDurationSeconds<1||estimatedDurationSeconds>14400){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'Set a preparation duration from 1 second to 4 hours'});
+  }
+  const amount=money(request.amount);
+  if(amount<=0){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'A zero-value order does not require Khata approval'});
+  }
+  const [[billingLatest]]=await conn.query(
+   'SELECT config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',
+   [request.cafe_id]
+  );
+  const billingConfig=billingLatest
+   ?typeof billingLatest.config==='string'?JSON.parse(billingLatest.config):billingLatest.config
+   :{};
+  if(billingConfig.khata_enabled===false){
+   await conn.rollback();transaction=false;return res.status(409).json({error:'Khata credit is disabled by the cafe'});
+  }
+  const [[customer]]=await conn.query(
+   'SELECT id,customer_name FROM customers WHERE id=? AND cafe_id=? FOR UPDATE',
+   [customerId,request.cafe_id]
+  );
+  if(!customer){await conn.rollback();transaction=false;return res.status(404).json({error:'Customer Khata account not found'});}
+  const creditLimitPaise=billingConfig.khata_credit_limit_paise==null
+   ?null:Number(billingConfig.khata_credit_limit_paise);
+  if(creditLimitPaise!==null&&Number.isFinite(creditLimitPaise)&&creditLimitPaise>=0){
+   const [[balance]]=await conn.query(
+    'SELECT COALESCE(SUM(amount),0) outstanding FROM customer_ledger WHERE cafe_id=? AND customer_id=?',
+    [request.cafe_id,customerId]
+   );
+   if(money(balance.outstanding)+money(request.amount)>money(creditLimitPaise/100)){
+    await conn.rollback();transaction=false;
+    return res.status(409).json({error:'This order would exceed the customer Khata credit limit'});
+   }
+  }
+  const session=await createOrJoinSessionForConfirmedOrder(conn,request.table_id);
+  request.session_id=Number(session.id);
+  await conn.query('UPDATE order_payment_requests SET session_id=? WHERE id=?',[session.id,request.id]);
+  const order=await createVerifiedOrder(conn,request,req.user.id,estimatedMinutes,estimatedSeconds);
+  await conn.query(
+   'INSERT INTO session_ordering_clients(session_id,client_token) VALUES(?,?) ON DUPLICATE KEY UPDATE id=id',
+   [session.id,request.client_token]
+  );
+  const [[bill]]=await conn.query(
+   'SELECT id,cafe_id,customer_id,grand_total,paid_amount FROM bills WHERE session_id=? FOR UPDATE',
+   [session.id]
+  );
+  if(bill.customer_id&&Number(bill.customer_id)!==customerId){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'This table session is already assigned to another Khata customer'});
+  }
+  const [[existingEntry]]=await conn.query(
+   "SELECT id,customer_id,amount FROM customer_ledger WHERE cafe_id=? AND bill_id=? AND entry_type='BILL' FOR UPDATE",
+   [request.cafe_id,bill.id]
+  );
+  if(existingEntry&&Number(existingEntry.customer_id)!==customerId){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({error:'This table bill is already assigned to another Khata customer'});
+  }
+  const amountDue=money(request.amount);
+  const description=`Order ${order.order_number} · ${request.table_name}`;
+  if(existingEntry){
+   await conn.query(
+    'UPDATE customer_ledger SET amount=amount+?,description=CONCAT(description,?) WHERE id=?',
+    [amountDue,` · ${description}`,existingEntry.id]
+   );
+  }else{
+   await conn.query(
+    `INSERT INTO customer_ledger(cafe_id,customer_id,entry_type,bill_id,amount,description,created_by)
+     VALUES(?,?,'BILL',?,?,?,?)`,
+    [request.cafe_id,customerId,bill.id,amountDue,description,req.user.id]
+   );
+  }
+  await conn.query(
+   `UPDATE bills SET customer_id=?,payment_status=IF(paid_amount>0,'PARTIAL','DUE'),
+    amount_due=GREATEST(grand_total-paid_amount,0) WHERE id=? AND cafe_id=?`,
+   [customerId,bill.id,request.cafe_id]
+  );
+  await conn.query(
+   `UPDATE order_payment_requests SET status='KHATA_APPROVED',order_id=?,verified_by=?,verified_at=NOW(),
+    rejection_reason=NULL WHERE id=? AND status='KHATA_PENDING'`,
+   [order.orderId,req.user.id,request.id]
+  );
+  const resolvedNotifications=await resolveStaffNotifications(conn,{
+   cafeId:Number(request.cafe_id),orderPaymentRequestId:Number(request.id),types:['ORDER_PAYMENT_REQUESTED']
+  });
+  await conn.commit();transaction=false;
+  publishNotificationChanges('notification:resolved',resolvedNotifications);
+  publishOrderEvent('order:created',session.id,{
+   order_id:order.orderId,session_id:Number(session.id),slip_no:order.slipNo,
+   order_number:order.orderNumber,status:'ACCEPTED',payment_status:'KHATA_APPROVED',
+   estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds
+  });
+  publishOrderEvent('order:accepted',session.id,{
+   order_id:order.orderId,session_id:Number(session.id),slip_no:order.slipNo,
+   order_number:order.orderNumber,status:'ACCEPTED',payment_status:'KHATA_APPROVED',
+   estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds
+  });
+  publishOrderEvent('order:progress',session.id,{
+   order_id:order.orderId,session_id:Number(session.id),slip_no:order.slipNo,
+   order_number:order.orderNumber,status:'ACCEPTED',payment_status:'KHATA_APPROVED',
+   estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds
+  });
+  res.json({
+   ok:true,order_id:order.orderId,order_number:order.orderNumber,
+   session_code:session.session_code,payment_status:'KHATA_APPROVED',
+   order_status:'ACCEPTED',estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds
+  });
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Khata order approval rollback failed:',rollbackError)}}
+  console.error('Khata order approval failed:',error);
+  if(error.code==='ER_DUP_ENTRY')return res.status(409).json({error:'This Khata order was already recorded'});
+  res.status(500).json({error:'Could not approve this Khata order'});
+ }finally{conn.release();}
+});
+
 app.post('/api/admin/order-payments/:id/reject',...admin,async(req,res)=>{
  const requestId=Number(req.params.id);
  if(!Number.isSafeInteger(requestId)||requestId<1)return res.status(400).json({error:'Invalid order payment request ID'});
- const reason=String(req.body?.reason||'').trim().slice(0,255);
- if(!reason)return res.status(400).json({error:'A rejection reason is required'});
+ const reason=String(req.body?.reason||'').trim().slice(0,255)||null;
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();transaction=true;
   const [[request]]=await conn.query(
    `SELECT id,cafe_id FROM order_payment_requests
-   WHERE id=? AND cafe_id=? AND status IN ('SUBMITTED','CASH_PENDING','NOT_REQUIRED') FOR UPDATE`,
+   WHERE id=? AND cafe_id=? AND status IN ('PENDING','SUBMITTED','CASH_PENDING','KHATA_PENDING') FOR UPDATE`,
    [requestId,req.user.cafe_id]
   );
   if(!request){await conn.rollback();transaction=false;return res.status(404).json({error:'Pending order payment request not found'});}
@@ -3399,37 +4727,77 @@ app.post('/api/admin/order-payments/:id/reject',...admin,async(req,res)=>{
 app.post('/api/admin/sessions/:id/close',...admin,async(req,res)=>{
  const sessionId=Number(req.params.id);
  if(!Number.isSafeInteger(sessionId)||sessionId<1)return res.status(400).json({error:'Invalid session ID'});
- if(req.body?.confirmed!==true)return res.status(400).json({error:'Confirm the manual session closure'});
+ const reason=typeof req.body?.reason==='string'?req.body.reason.trim().slice(0,255):'';
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();
   transaction=true;
-  const closure=await closeSessionManually(conn,sessionId,req.user.id);
+  const [[ownedSession]]=await conn.query(
+   `SELECT s.id,s.status FROM customer_sessions s JOIN bills b ON b.session_id=s.id
+    WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
+   [sessionId,req.user.cafe_id]
+  );
+  if(!ownedSession){
+   await conn.rollback();transaction=false;
+   return res.status(404).json({error:'Table session not found'});
+  }
+  if(ownedSession.status==='CLOSED'){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:'This session is already closed.',
+    code:'SESSION_ALREADY_CLOSED',
+    blockers:[{code:'SESSION_ALREADY_CLOSED',message:'This session is already closed.'}]
+   });
+  }
+  const closure=await closeSessionIfEligible(conn,sessionId,{
+   source:'ADMIN',
+   closedBy:req.user.id,
+   reason
+  });
   if(closure.notFound){
    await conn.rollback();transaction=false;
    return res.status(404).json({error:'Table session not found'});
   }
   if(closure.duplicate){
-   await conn.commit();transaction=false;
-   return res.json({ok:true,duplicate:true,status:'CLOSED',close_type:'ADMIN_MANUAL'});
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:'This session is already closed.',
+    code:'SESSION_ALREADY_CLOSED',
+    blockers:[{code:'SESSION_ALREADY_CLOSED',message:'This session is already closed.'}]
+   });
   }
   if(!closure.closed){
    await conn.rollback();transaction=false;
+   const blockers=closure.blockers?.length
+    ?closure.blockers
+    :(closure.readiness?.reasons||['The session is not ready to close.']).map(message=>({code:'SESSION_CLOSE_BLOCKED',message}));
    return res.status(409).json({
-    error:closure.readiness.reasons.join(' '),
-    blockers:closure.readiness.blockers,
+    error:blockers.map(blocker=>blocker.message).join(' '),
+    code:'SESSION_CLOSE_BLOCKED',
+    blockers,
     readiness:closure.readiness
    });
   }
+  await conn.query(
+   `INSERT INTO session_action_audit(cafe_id,session_id,action,actor_type,actor_id,reason,metadata)
+    VALUES(?,?,?,?,?,?,?)`,
+   [req.user.cafe_id,sessionId,'ADMIN_MANUAL_CLOSE','ADMIN',req.user.id,
+     closure.readiness?.zeroAmountEligible?'ZERO_AMOUNT_SESSION':reason||'Manual session closure',
+     JSON.stringify(closure.readiness||{})]
+  );
   await conn.commit();
   transaction=false;
   publishSessionClosure(closure);
-  res.json({ok:true,status:'CLOSED',close_type:'ADMIN_MANUAL'});
+  res.json({ok:true,closure_source:'ADMIN'});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Session close rollback failed:',rollbackError)}}
   console.error('Table session close failed:',error);
-  res.status(500).json({error:'Could not close this table session'});
+  res.status(500).json({
+   error:'Could not close this table session because of a server error. Please retry; if it continues, contact support.',
+   code:'SESSION_CLOSE_FAILED',
+   retryable:true
+  });
  }finally{conn.release();}
 });
 
@@ -3603,16 +4971,10 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
  let rows;
  try{
   rows=normalizeMenuImportRows(JSON.parse(String(req.body.rows||'')),req.files?.length||0);
-  for(const file of req.files){
-   const contents=await fs.promises.readFile(file.path);
-   if(!hasValidImageSignature(contents,file.mimetype)){
-    const error=new Error('A menu photo is not a valid JPG, PNG or WebP image');
-    error.statusCode=400;
-    throw error;
-   }
+  if(req.files.some(file=>!hasValidImageSignature(file.buffer,file.mimetype))){
+   return res.status(400).json({error:'A menu photo is not a valid JPG, PNG or WebP image'});
   }
  }catch(error){
-  await cleanupMenuImportTempFiles(req.files);
   return res.status(400).json({error:error.message||'Menu import data is invalid'});
  }
 
@@ -3624,9 +4986,8 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
   const imagePaths=[];
   for(const file of req.files){
    const filename=`${crypto.randomUUID()}${imageExtensionForMime(file.mimetype)}`;
-   const destination=path.join(uploadDirectory,filename);
-   await fs.promises.rename(file.path,destination);
-   savedFiles.push(destination);
+   await fs.promises.writeFile(path.join(uploadDirectory,filename),file.buffer,{flag:'wx'});
+   savedFiles.push(path.join(uploadDirectory,filename));
    imagePaths.push(`/uploads/${filename}`);
   }
 
@@ -3728,7 +5089,6 @@ app.post('/api/menu/import',...staff,parseMenuImportImages,async(req,res)=>{
   res.status(500).json({error:'Menu import could not be completed'});
  }finally{
   if(conn)conn.release();
-  await cleanupMenuImportTempFiles(req.files);
  }
 });
 
@@ -3844,10 +5204,102 @@ app.put('/api/admin/payments/upi-config',...admin,async(req,res)=>{
  const config=await getCafeUpiConfig(pool,customerCafeId(req.user));
  res.json({...config,upi_configured:config.upi_enabled&&validUpiVpa(config.upi_id)});
 });
+app.get('/api/admin/billing/config',...admin,async(req,res)=>{
+ const cafeId=customerCafeId(req.user);
+ const [[latest]]=await pool.query(
+  'SELECT id,version_number,config,created_at FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC,id DESC LIMIT 1',
+  [cafeId]
+ );
+ if(!latest)return res.json({config:{},version:null});
+ res.json({
+  config:typeof latest.config==='string'?JSON.parse(latest.config):latest.config,
+  version:{id:Number(latest.id),version_number:Number(latest.version_number),created_at:latest.created_at}
+ });
+});
+app.put('/api/admin/billing/config',...admin,async(req,res)=>{
+ const cafeId=customerCafeId(req.user);
+ const value=req.body||{};
+ if(!value||typeof value!=='object'||Array.isArray(value))return res.status(400).json({error:'Billing configuration must be an object'});
+ if(!String(value.cafe_name||'').trim())return res.status(400).json({error:'Cafe name is required'});
+ if(!['NONE','NEAREST_RS_1','UP_RS_1','DOWN_RS_1'].includes(value.rounding_method))return res.status(400).json({error:'Invalid rounding method'});
+ if(!['DETAILED','TOTAL_ONLY'].includes(value.display_format))return res.status(400).json({error:'Invalid display format'});
+ if(!Array.isArray(value.tax_rules||[])||!Array.isArray(value.discounts||[])||!Array.isArray(value.mappings||[])){
+  return res.status(400).json({error:'Tax rules, discounts and mappings must be lists'});
+ }
+ for(const rule of value.tax_rules||[]){
+  if(!String(rule.name||'').trim())return res.status(400).json({error:'Every tax rule needs a name'});
+  const rate=Number(rule.rate_bps||0)/100;
+  if(!Number.isFinite(rate)||rate<0||rate>100)return res.status(400).json({error:'Tax rates must be between 0 and 100 percent'});
+  if(rule.effective_from&&!/^\d{4}-\d{2}-\d{2}$/.test(String(rule.effective_from)))return res.status(400).json({error:'Tax effective date must use YYYY-MM-DD'});
+  if(!['ALL','CATEGORY','PRODUCT'].includes(rule.scope_type))return res.status(400).json({error:'Invalid tax rule scope'});
+  if(Array.isArray(rule.components)&&rule.components.some(component=>!String(component.name||'').trim()))return res.status(400).json({error:'Every tax component needs a name'});
+ }
+ for(const discount of value.discounts||[]){
+  if(!String(discount.name||'').trim())return res.status(400).json({error:'Every discount needs a name'});
+  if(!['PERCENT','FIXED'].includes(discount.discount_type))return res.status(400).json({error:'Invalid discount type'});
+  if(!['ALL','CATEGORY','PRODUCT'].includes(discount.scope_type))return res.status(400).json({error:'Invalid discount scope'});
+  const valuePaise=Number(discount.value_bps_or_paise||0);
+  if(!Number.isSafeInteger(valuePaise)||valuePaise<0)return res.status(400).json({error:'Invalid discount value'});
+  if(discount.discount_type==='PERCENT'&&valuePaise>10000)return res.status(400).json({error:'Percentage discount cannot exceed 100 percent'});
+  if(discount.start_at&&discount.end_at&&discount.end_at<discount.start_at)return res.status(400).json({error:'Discount expiry must be after its start date'});
+  if(discount.total_usage_limit!==null&&(!Number.isInteger(Number(discount.total_usage_limit))||Number(discount.total_usage_limit)<1))return res.status(400).json({error:'Usage limit must be a positive whole number'});
+ }
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();transaction=true;
+  const [[latest]]=await conn.query('SELECT COALESCE(MAX(version_number),0) next_version FROM billing_config_versions WHERE cafe_id=? FOR UPDATE',[cafeId]);
+  const versionNumber=Number(latest.next_version)+1;
+  const [created]=await conn.query(
+   'INSERT INTO billing_config_versions(cafe_id,version_number,config,created_by) VALUES(?,?,?,?)',
+   [cafeId,versionNumber,JSON.stringify(value),req.user.id]
+  );
+  await conn.query(
+   'INSERT INTO billing_audit(cafe_id,action,entity_type,entity_id,actor_id,details) VALUES(?,?,?,?,?,?)',
+   [cafeId,'CONFIG_VERSION_CREATED','BILLING_CONFIG',created.insertId,req.user.id,JSON.stringify({version_number:versionNumber})]
+  );
+  await conn.commit();transaction=false;
+  res.json({ok:true,config:value,version:{id:Number(created.insertId),version_number:versionNumber}});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Billing config rollback failed:',rollbackError)}}
+  console.error('Billing config save failed:',error);
+  res.status(500).json({error:'Could not save billing configuration'});
+ }finally{conn.release();}
+});
+app.post('/api/admin/billing/preview',...admin,async(req,res)=>{
+ const items=Array.from(new Map((Array.isArray(req.body?.items)?req.body.items:[]).map(item=>[Number(item.menu_item_id),item])).values());
+ if(!items.length)return res.status(400).json({error:'At least one preview item is required'});
+ const [[latest]]=await pool.query('SELECT config FROM billing_config_versions WHERE cafe_id=? ORDER BY version_number DESC LIMIT 1',[customerCafeId(req.user)]);
+ const config=latest?typeof latest.config==='string'?JSON.parse(latest.config):latest.config:{};
+ const normalized=[];
+ for(const item of items){
+  const menuId=Number(item.menu_item_id);
+  const quantity=Number(item.quantity);
+  if(!Number.isSafeInteger(menuId)||menuId<1||!Number.isSafeInteger(quantity)||quantity<1)return res.status(400).json({error:'Invalid preview item'});
+  const [[product]]=await pool.query(
+   'SELECT mi.id,mi.name,mi.price,mi.category_id FROM menu_items mi WHERE mi.id=? AND mi.available=1',
+   [menuId]
+  );
+  if(!product)return res.status(404).json({error:'Preview menu item was not found'});
+  normalized.push({menu_item_id:product.id,name:product.name,category_id:product.category_id,quantity,unit_price:Number(product.price).toFixed(2)});
+ }
+ const bill=calculateBill({
+  items:normalized,
+   taxRules:resolveMappedTaxRules(config),
+  discountRules:(config.discounts||[]).filter(rule=>rule.active!==false),
+  defaultTaxRateBps:0,
+  taxInclusive:Boolean(config.tax_inclusive),
+  discountBeforeTax:config.discount_before_tax!==false,
+  roundingMethod:config.rounding_method||'NONE'
+ });
+ res.json({preview:true,config_version:null,...bill,subtotal:paiseToDecimal(bill.subtotal_paise),grand_total:paiseToDecimal(bill.grand_total_paise)});
+});
 app.get('/api/settings/google-review',async(_,res)=>{
  try {
-  const [r]=await pool.query("SELECT setting_value FROM cafe_settings WHERE setting_key='google_review_url'");
-  res.json({url:r[0]?.setting_value||''});
+  const [r]=await pool.query('SELECT google_review_url FROM survey_settings WHERE cafe_id=1');
+  if(r.length&&r[0].google_review_url)return res.json({url:r[0].google_review_url});
+  const [legacy]=await pool.query("SELECT setting_value FROM cafe_settings WHERE setting_key='google_review_url'");
+  res.json({url:legacy[0]?.setting_value||''});
  } catch { res.json({url:''}); }
 });
 app.put('/api/settings/google-review',...staff,async(req,res)=>{
@@ -3855,13 +5307,24 @@ app.put('/api/settings/google-review',...staff,async(req,res)=>{
  if(url && !/^https:\/\/(g\.page\/|search\.google\.com\/local\/writereview|maps\.app\.goo\.gl\/|www\.google\.com\/maps)/i.test(url))
   return res.status(400).json({error:'Enter a valid Google review link (Google Maps / g.page / Google review URL).'});
  await pool.query("INSERT INTO cafe_settings(setting_key,setting_value) VALUES('google_review_url',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)",[url]);
+ const cafeId=customerCafeId(req.user);
+ if(Number.isSafeInteger(cafeId)&&cafeId>0){
+  await pool.query(
+   'INSERT INTO survey_settings(cafe_id,google_review_url) VALUES(?,?) ON DUPLICATE KEY UPDATE google_review_url=VALUES(google_review_url)',
+   [cafeId,url]
+  );
+ }
  res.json({ok:true,url});
+});
+registerSurveyRoutes(app,pool,{
+ staff,admin,customerCafeId,
+ publicBaseUrl:process.env.PUBLIC_BASE_URL||'http://localhost:5173'
 });
 const preferenceDefaults={
  profile:{name:'The Elevene 11 Cafe',address:'',phone:'',email:''},
  payment:{upiLink:'',methods:['UPI','CARD','CASH']},
  notifications:{orderAlerts:true,emailAlerts:true,reviewPrompt:true},
- system:{currency:'INR',gstRate:5,language:'English'},
+ system:{currency:'INR',gstRate:0,language:'English'},
  businessHours:{open:'09:00',close:'23:00',days:[1,2,3,4,5,6,0]}
 };
 app.get('/api/settings/preferences',...staff,async(_,res)=>{
@@ -3899,9 +5362,9 @@ app.put('/api/settings/preferences/:section',...staff,async(req,res)=>{
  await pool.query('INSERT INTO cafe_settings(setting_key,setting_value) VALUES(?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)',[`preferences_${section}`,JSON.stringify(value)]);
  res.json({ok:true,section,value});
 });
-app.get('/api/settings/google-review/qr',...staff,async(_,res)=>{
- const [r]=await pool.query("SELECT setting_value FROM cafe_settings WHERE setting_key='google_review_url'");
- const url=r[0]?.setting_value||'';
+app.get('/api/settings/google-review/qr',...staff,async(req,res)=>{
+ const [r]=await pool.query('SELECT google_review_url FROM survey_settings WHERE cafe_id=?',[customerCafeId(req.user)]);
+ const url=r[0]?.google_review_url||'';
  if(!url)return res.status(404).json({error:'Save your Google review link first'});
  res.json({url,qr:await QRCode.toDataURL(url,{width:420,margin:2})});
 });
@@ -3926,18 +5389,23 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
  if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
  if(!allowed.includes(nextStatus))return res.status(400).json({error:'Invalid order status'});
  const estimatedMinutes=Number(req.body?.estimated_minutes);
+ const estimatedSeconds=req.body?.estimated_seconds===undefined?0:Number(req.body.estimated_seconds);
+ const estimatedDurationSeconds=estimatedMinutes*60+estimatedSeconds;
  const reason=String(req.body?.reason||'').trim().slice(0,255);
- if(nextStatus==='ACCEPTED'&&(!Number.isInteger(estimatedMinutes)||estimatedMinutes<1||estimatedMinutes>maxOrderPrepMinutes)){
-  return res.status(400).json({error:`Set an estimated preparation time from 1 to ${maxOrderPrepMinutes} minutes`});
+ if(nextStatus==='ACCEPTED'&&(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+   ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+   ||estimatedDurationSeconds<1||estimatedDurationSeconds>14400)){
+  return res.status(400).json({error:'Set a preparation time between 1 second and 4 hours'});
  }
  if(nextStatus==='CANCELLED'&&!reason)return res.status(400).json({error:'A reason is required to reject or cancel an order'});
  const conn=await pool.getConnection();
  let transaction=false;
+ let closure=null;
  try{
   await conn.beginTransaction();
   transaction=true;
   const [orders]=await conn.query(
-   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,o.estimated_minutes,s.status session_status,
+   `SELECT o.id,o.session_id,o.slip_no,o.status order_status,s.status session_status,
     s.final_bill_requested_at,t.cafe_id
     FROM orders o JOIN customer_sessions s ON s.id=o.session_id
     JOIN cafe_tables t ON t.id=s.table_id WHERE o.id=? FOR UPDATE`,
@@ -3955,8 +5423,8 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   }
   const transitions={
    NEW:['ACCEPTED','CANCELLED'],
-   ACCEPTED:['PREPARING','READY','CANCELLED'],
-   PREPARING:['READY','CANCELLED'],
+   ACCEPTED:['PREPARING','READY','SERVED','CANCELLED'],
+   PREPARING:['READY','SERVED','CANCELLED'],
    READY:['SERVED','CANCELLED'],
    SERVED:[],
    CANCELLED:[]
@@ -3967,10 +5435,15 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   }
   if(nextStatus==='ACCEPTED'){
    await conn.query(
-    `UPDATE orders SET status='ACCEPTED',estimated_minutes=?,original_estimated_minutes=COALESCE(original_estimated_minutes,?),accepted_at=NOW(),
-     estimated_ready_at=TIMESTAMPADD(MINUTE,?,NOW()),timer_paused_at=NULL,total_paused_seconds=0
+    `UPDATE orders SET status='ACCEPTED',estimated_minutes=?,estimated_seconds=?,accepted_at=NOW(),
+     estimated_ready_at=TIMESTAMPADD(SECOND,?,NOW()),timer_paused_at=NULL,total_paused_seconds=0
      WHERE id=?`,
-    [estimatedMinutes,estimatedMinutes,estimatedMinutes,order.id]
+    [estimatedMinutes,estimatedSeconds,estimatedDurationSeconds,order.id]
+   );
+   await conn.query(
+    `INSERT IGNORE INTO customer_order_experiences(order_id,session_id)
+     VALUES(?,?)`,
+    [order.id,order.session_id]
    );
   }else if(nextStatus==='READY'){
    await conn.query("UPDATE orders SET status='READY',ready_at=NOW() WHERE id=?",[order.id]);
@@ -3982,9 +5455,9 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
    await conn.query('UPDATE orders SET status=? WHERE id=?',[nextStatus,order.id]);
   }
   await conn.query(
-   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason,old_estimated_minutes,new_estimated_minutes)
-    VALUES(?,'STATUS_CHANGED',?,?,?,'STAFF',?,?,?)`,
-   [order.id,order.order_status,nextStatus,req.user.id,reason||null,nextStatus==='ACCEPTED'?order.estimated_minutes:null,nextStatus==='ACCEPTED'?estimatedMinutes:null]
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,?,?,?,?,'STAFF',?)`,
+   [order.id,nextStatus==='SERVED'?'DELIVER':'STATUS_CHANGED',order.order_status,nextStatus,req.user.id,reason||null]
   );
   if((order.order_status==='CANCELLED')!==(nextStatus==='CANCELLED')){
    const [[totals]]=await conn.query(
@@ -3999,17 +5472,21 @@ app.patch('/api/orders/:id/status',...staff,async(req,res)=>{
   const resolvedNotifications=['ACCEPTED','CANCELLED'].includes(nextStatus)
    ? await resolveStaffNotifications(conn,{cafeId:Number(order.cafe_id),orderId:order.id,types:['NEW_ORDER']})
    : [];
+  if(nextStatus==='SERVED'){
+   closure=await closeSessionIfEligible(conn,Number(order.session_id),{source:'AUTO',allowAutoClose:true});
+  }
   await conn.commit();
   transaction=false;
   const eventPayload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:nextStatus};
   publishOrderEvent('order:status_changed',order.session_id,eventPayload);
   publishNotificationChanges('notification:resolved',resolvedNotifications);
   if(nextStatus==='ACCEPTED'){
-   publishOrderEvent('order:accepted',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
-   publishOrderEvent('order:progress',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes});
+   publishOrderEvent('order:accepted',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds});
+   publishOrderEvent('order:progress',order.session_id,{...eventPayload,estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds});
   }
   if(nextStatus==='SERVED')publishOrderEvent('order:served',order.session_id,eventPayload);
-  res.json({ok:true,slip_no:order.slip_no,status:nextStatus});
+  publishSessionClosure(closure);
+  res.json({ok:true,slip_no:order.slip_no,status:nextStatus,session_closed:Boolean(closure?.closed)});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Order status rollback failed:',rollbackError)}}
   console.error('Order status update failed:',error);
@@ -4094,19 +5571,25 @@ app.post('/api/orders/:id/timer/resume',...staff,async(req,res)=>{
 });
 app.patch('/api/orders/:id/eta',...staff,async(req,res)=>{
  const orderId=Number(req.params.id),estimatedMinutes=Number(req.body?.estimated_minutes);
+ const estimatedSeconds=req.body?.estimated_seconds===undefined?0:Number(req.body.estimated_seconds);
+ const estimatedDurationSeconds=estimatedMinutes*60+estimatedSeconds;
  const reason=String(req.body?.reason||'').trim().slice(0,255);
  if(!Number.isSafeInteger(orderId)||orderId<1)return res.status(400).json({error:'Invalid order ID'});
- if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<1||estimatedMinutes>maxOrderPrepMinutes){
-  return res.status(400).json({error:`Set an estimated preparation time from 1 to ${maxOrderPrepMinutes} minutes`});
+ if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+   ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+   ||estimatedDurationSeconds<1||estimatedDurationSeconds>14400){
+  return res.status(400).json({error:'Set a preparation time between 1 second and 4 hours'});
  }
  const conn=await pool.getConnection();
  let transaction=false;
  try{
   await conn.beginTransaction();transaction=true;
   const [[order]]=await conn.query(
-   `SELECT o.id,o.session_id,o.slip_no,o.status,o.estimated_minutes,o.accepted_at,o.timer_paused_at,
+   `SELECT o.id,o.session_id,o.slip_no,o.status,o.estimated_minutes,o.estimated_seconds,o.accepted_at,
+    o.estimated_ready_at,o.timer_paused_at,
     o.total_paused_seconds,s.status session_status,
     UNIX_TIMESTAMP(o.accepted_at)*1000 accepted_at_ms,
+    UNIX_TIMESTAMP(o.estimated_ready_at)*1000 estimated_ready_at_ms,
     UNIX_TIMESTAMP(o.timer_paused_at)*1000 timer_paused_at_ms,
     UNIX_TIMESTAMP(NOW(3))*1000 server_now_ms
     FROM orders o JOIN customer_sessions s ON s.id=o.session_id WHERE o.id=? FOR UPDATE`,
@@ -4117,30 +5600,32 @@ app.patch('/api/orders/:id/eta',...staff,async(req,res)=>{
    await conn.rollback();transaction=false;return res.status(409).json({error:'ETA can only be adjusted after an order timer starts'});
   }
   const currentProgress=computeOrderProgress(order,Number(order.server_now_ms),orderProgressMilestones);
-  const elapsedSeconds=Math.max(0,Number(order.estimated_minutes)*60-currentProgress.remaining_seconds);
-  const newRemainingSeconds=Math.max(0,estimatedMinutes*60-elapsedSeconds);
+  const oldDurationSeconds=Number(order.estimated_minutes||0)*60+Number(order.estimated_seconds||0);
+  const elapsedSeconds=Math.max(0,oldDurationSeconds-currentProgress.remaining_seconds);
+  const newRemainingSeconds=Math.max(0,estimatedDurationSeconds-elapsedSeconds);
   if(order.timer_paused_at){
    await conn.query(
-    'UPDATE orders SET estimated_minutes=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,timer_paused_at) WHERE id=?',
-    [estimatedMinutes,newRemainingSeconds,order.id]
+    'UPDATE orders SET estimated_minutes=?,estimated_seconds=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,timer_paused_at) WHERE id=?',
+    [estimatedMinutes,estimatedSeconds,newRemainingSeconds,order.id]
    );
   }else{
    await conn.query(
-    'UPDATE orders SET estimated_minutes=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,NOW()) WHERE id=?',
-    [estimatedMinutes,newRemainingSeconds,order.id]
+    'UPDATE orders SET estimated_minutes=?,estimated_seconds=?,estimated_ready_at=TIMESTAMPADD(SECOND,?,NOW()) WHERE id=?',
+    [estimatedMinutes,estimatedSeconds,newRemainingSeconds,order.id]
    );
   }
-  const historyReason=reason||`Estimated preparation time changed from ${order.estimated_minutes} to ${estimatedMinutes} minutes`;
+  const oldMinutes=Number(order.estimated_minutes||0),oldSeconds=Number(order.estimated_seconds||0);
+  const historyReason=reason||`Preparation time changed from ${oldMinutes}m ${oldSeconds}s to ${estimatedMinutes}m ${estimatedSeconds}s`;
   await conn.query(
-   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason,old_estimated_minutes,new_estimated_minutes)
-    VALUES(?,'ETA_ADJUSTED',?,?,?,'STAFF',?,?,?)`,
-   [order.id,order.status,order.status,req.user.id,historyReason,order.estimated_minutes,estimatedMinutes]
+   `INSERT INTO order_status_history(order_id,action,old_status,new_status,changed_by,actor_type,reason)
+    VALUES(?,'ETA_ADJUSTED',?,?,?,'STAFF',?)`,
+   [order.id,order.status,order.status,req.user.id,historyReason]
   );
   await conn.commit();transaction=false;
-  const payload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:order.status,estimated_minutes:estimatedMinutes,reason:historyReason};
+  const payload={order_id:order.id,session_id:order.session_id,slip_no:order.slip_no,status:order.status,estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds,reason:historyReason};
   publishOrderEvent('order:eta_updated',order.session_id,payload);
   publishOrderEvent('order:progress',order.session_id,payload);
-  res.json({ok:true,estimated_minutes:estimatedMinutes,remaining_seconds:newRemainingSeconds});
+  res.json({ok:true,estimated_minutes:estimatedMinutes,estimated_seconds:estimatedSeconds,remaining_seconds:newRemainingSeconds});
  }catch(error){
   if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('ETA update rollback failed:',rollbackError)}}
   console.error('Order ETA update failed:',error);res.status(500).json({error:'Could not update the estimated preparation time'});
@@ -4153,8 +5638,7 @@ app.get('/api/orders/:id/history',...staff,async(req,res)=>{
   const [[exists]]=await pool.query('SELECT id FROM orders WHERE id=?',[orderId]);
   if(!exists)return res.status(404).json({error:'Order not found'});
   const [history]=await pool.query(
-   `SELECT h.id,h.action,h.old_status,h.new_status,h.actor_type,h.reason,
-    h.old_estimated_minutes,h.new_estimated_minutes,h.created_at,u.name changed_by
+   `SELECT h.id,h.action,h.old_status,h.new_status,h.actor_type,h.reason,h.created_at,u.name changed_by
     FROM order_status_history h LEFT JOIN users u ON u.id=h.changed_by
     WHERE h.order_id=? ORDER BY h.created_at,h.id`,
    [orderId]
@@ -4183,7 +5667,7 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
   }
   const [[pendingOrderPayments]]=await conn.query(
    `SELECT COUNT(*) pending_count FROM order_payment_requests
-    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','NOT_REQUIRED')`,
+    WHERE session_id=? AND status IN ('PENDING','SUBMITTED','VERIFYING','CASH_PENDING','KHATA_PENDING')`,
    [sessionId]
   );
   if(Number(pendingOrderPayments.pending_count)>0){
@@ -4196,11 +5680,20 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
   const bill=session.status==='ACTIVE'
    ? await prepareFinalBill(conn,sessionId)
    : (await conn.query('SELECT * FROM bills WHERE session_id=? FOR UPDATE',[sessionId]))[0][0];
-  if(!bill||bill.subtotal<=0){await conn.rollback();transaction=false;return res.status(400).json({error:'Place an order before requesting the final bill'});}
+  if(!bill){await conn.rollback();transaction=false;return res.status(404).json({error:'Bill not found for this session'});}
+  const [[orderState]]=await conn.query(
+   "SELECT COUNT(*) order_count FROM orders WHERE session_id=? AND status<>'CANCELLED'",
+   [sessionId]
+  );
+  if(!Number(orderState.order_count)){
+   await conn.rollback();transaction=false;
+   return res.status(400).json({error:'Place an order before opening the final bill'});
+  }
   await conn.query(
    "UPDATE customer_sessions SET final_bill_requested_at=COALESCE(final_bill_requested_at,NOW()) WHERE id=?",
    [sessionId]
   );
+  await createFinalInvoiceSnapshot(conn,sessionId,bill);
   const [[pendingOrders]]=await conn.query(
    "SELECT COUNT(*) pending_count FROM orders WHERE session_id=? AND status NOT IN ('SERVED','CANCELLED')",
    [sessionId]
@@ -4218,12 +5711,10 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
    return;
   }
   if(Number(bill.amount_due)<=0){
-   await conn.query(
-    "UPDATE customer_sessions SET status='ACTIVE',final_bill_requested_at=NULL WHERE id=? AND status<>'CLOSED'",
-    [sessionId]
-   );
+   const closure=await closeSessionIfEligible(conn,sessionId,{source:'AUTO'});
    await conn.commit();transaction=false;
-   res.json({ok:true,closed:false,total:Number(bill.grand_total),amount_due:0});
+   publishSessionClosure(closure);
+   res.json({ok:true,closed:closure.closed,total:Number(bill.grand_total),amount_due:0});
    return;
   }
   const [[request]]=await conn.query('SELECT id FROM payment_requests WHERE session_id=? FOR UPDATE',[sessionId]);
@@ -4241,10 +5732,48 @@ app.post('/api/sessions/:id/request-payment',...staff,async(req,res)=>{
   res.status(500).json({error:'Could not request the final bill'});
  }finally{conn.release();}
 });
-app.post('/api/sessions/:id/pay-and-close',...admin,async(_req,res)=>{
- res.status(409).json({
-  error:'Payment recording and session closure are separate. Verify payment first, then close the session manually.'
- });
+app.post('/api/sessions/:id/pay-and-close',...admin,async(req,res)=>{
+ const paymentMethod=String(req.body?.payment_method||'').toUpperCase();
+ const paidAmount=Number(req.body?.paid_amount);
+ if(!Number.isFinite(paidAmount)||paidAmount<0||(paidAmount!==0&&!['CASH','UPI'].includes(paymentMethod)))return res.status(400).json({error:'Enter the verified payment method and amount'});
+ const conn=await pool.getConnection();
+ let transaction=false;
+ try{
+  await conn.beginTransaction();
+  transaction=true;
+  const [sessions]=await conn.query(
+   `SELECT s.status session_status,s.final_bill_requested_at,b.grand_total,b.paid_amount,b.amount_due,b.payment_status,b.payment_method,b.cafe_id,
+    p.status payment_request_status
+    FROM customer_sessions s JOIN bills b ON b.session_id=s.id
+   LEFT JOIN payment_requests p ON p.session_id=s.id WHERE s.id=? AND b.cafe_id=? FOR UPDATE`,
+   [req.params.id,req.user.cafe_id]
+  );
+  const session=sessions[0];
+  if(!session){await conn.rollback();transaction=false;return res.status(404).json({error:'Table session not found'});}
+  if(session.payment_status==='PAID'
+     &&(paymentMethod!==session.payment_method||paidAmount<Number(session.paid_amount))){
+   await conn.rollback();transaction=false;return res.status(400).json({error:'Payment method and amount must match the verified bill'});
+  }
+  const closure=await closeSessionIfEligible(conn,Number(req.params.id),{
+   source:'ADMIN',
+   closedBy:req.user.id
+  });
+  if(!closure.closed&&!closure.duplicate){
+   await conn.rollback();transaction=false;
+   return res.status(409).json({
+    error:closure.readiness?.reasons.join(' ')||'The session is not ready to close.',
+    readiness:closure.readiness
+   });
+  }
+  await conn.commit();
+  transaction=false;
+  publishSessionClosure(closure);
+  res.json({ok:true,duplicate:closure.duplicate||false,final_total:Number(session.grand_total)});
+ }catch(error){
+  if(transaction){try{await conn.rollback()}catch(rollbackError){console.error('Legacy session close rollback failed:',rollbackError)}}
+  console.error('Legacy session close failed:',error);
+  res.status(500).json({error:'Could not close the table session'});
+ }finally{conn.release();}
 });
 app.get('/api/reports/summary',...staff,async(_,res)=>{
  const [salesRows,orderRows,tableRows,tableCountRows,pendingRows,weeklySales,topItems,payments]=await Promise.all([
@@ -4309,16 +5838,6 @@ app.get('/api/reports/day',...staff,async(req,res)=>{
  }
 });
 
-process.on('unhandledRejection',reason=>{
- console.error('Unhandled promise rejection; the server will remain available:',reason);
-});
-process.on('uncaughtException',error=>{
- console.error('Fatal uncaught exception; shutting down for a clean restart:',error);
- httpServer.close(()=>process.exit(1));
- const shutdownTimer=setTimeout(()=>process.exit(1),10000);
- shutdownTimer.unref();
-});
-
 const port=Number(process.env.PORT||10000);
 httpServer.listen(port,'0.0.0.0',()=>console.log(`Elevene 11 Cafe API running on port ${port}`));
 const notificationReminderInterval=setInterval(()=>{
@@ -4327,10 +5846,3 @@ const notificationReminderInterval=setInterval(()=>{
  });
 },5000);
 notificationReminderInterval.unref();
-const orderPaymentExpiryInterval=setInterval(()=>{
- pool.query(
-  `UPDATE order_payment_requests SET status='FAILED'
-   WHERE method='UPI' AND status='PENDING' AND created_at<=DATE_SUB(NOW(),INTERVAL 30 MINUTE)`
- ).catch(error=>console.error('Unsubmitted UPI request expiry failed:',error));
-},60000);
-orderPaymentExpiryInterval.unref();

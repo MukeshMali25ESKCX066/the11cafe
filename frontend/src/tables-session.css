@@ -1,5 +1,5 @@
 .tables-layout.combined-layout {
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(250px, 0.85fr);
+  grid-template-columns: minmax(360px, 0.9fr) minmax(0, 1.1fr);
 }
 
 .tables-layout.grid-layout {
@@ -42,33 +42,6 @@
   color: var(--text-muted);
   font-size: 10px;
   font-weight: 500;
-}
-
-.session-inactivity-warning {
-  margin: 3px 0;
-  padding: 8px 10px;
-  border: 1px solid rgba(181, 111, 21, 0.3);
-  border-radius: var(--radius-small);
-  background: #fff7e8;
-  color: #78470d;
-  font-size: 10px;
-  line-height: 1.4;
-}
-
-.session-extend-button {
-  justify-self: start;
-  padding: 6px 12px;
-  border: 1px solid var(--primary);
-  border-radius: var(--radius-full);
-  background: var(--white);
-  color: var(--primary);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.session-extend-button:disabled {
-  cursor: wait;
-  opacity: 0.65;
 }
 
 .session-panel-tabs {
@@ -352,6 +325,12 @@
   color: var(--primary);
   font-size: 8px;
 }
+
+.session-order-status-update{display:grid;gap:3px;color:var(--text-secondary);font-size:8px}
+.session-order-status-update select{min-height:27px;padding:4px 22px 4px 7px;border:1px solid #cfe6d7;border-radius:16px;background:#fff;color:#075b43;font-size:8px;font-weight:800}
+.session-order-timeline{display:grid;gap:3px;padding:7px;border:1px solid #dcebe2;border-radius:9px;background:#f7fbf8;font-size:8px;color:#788980}
+.session-order-timeline>b{color:#164f39;font-size:9px}
+.session-order-timeline span.complete{color:#08724d;font-weight:800}
 
 .session-overview-payment-section,
 .session-overview-quick-actions {
@@ -806,196 +785,9 @@
   font-size: 11px;
 }
 
-.session-close-overlay {
-  position: fixed;
-  z-index: 1200;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 18px;
-  background: rgba(8, 28, 22, 0.62);
-}
-
-.session-close-dialog {
-  display: grid;
-  gap: 14px;
-  width: min(100%, 520px);
-  max-height: min(90vh, 760px);
-  overflow: auto;
-  padding: 22px;
-  border: 1px solid rgba(15, 92, 77, 0.14);
-  border-radius: 20px;
-  background: var(--white);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.25);
-  color: var(--text-primary);
-}
-
-.session-close-dialog > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.session-close-dialog > header small {
-  color: var(--primary);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-}
-
-.session-close-dialog > header h2 {
-  margin: 4px 0 0;
-  color: var(--primary);
-  font-size: 21px;
-}
-
-.session-close-dialog > header button {
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--mint);
-  color: var(--primary);
-  font-size: 24px;
-}
-
-.session-close-dialog > p {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.session-close-dialog dl {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-}
-
-.session-close-dialog dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--mint);
-}
-
-.session-close-dialog dt {
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.session-close-dialog dd {
-  margin: 0;
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 800;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.session-close-dialog dl .session-close-outstanding {
-  grid-column: 1 / -1;
-  background: #fff1ed;
-}
-
-.session-close-dialog dl .session-close-outstanding dd {
-  color: #a63c2d;
-}
-
-.session-close-confirm {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.session-close-confirm input {
-  width: 17px;
-  height: 17px;
-  flex: 0 0 auto;
-  margin: 0;
-  accent-color: var(--primary);
-}
-
-.session-close-dialog > footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 9px;
-  padding-top: 4px;
-}
-
-.session-close-dialog > footer button {
-  min-height: 40px;
-  padding: 0 15px;
-  border: var(--border);
-  border-radius: var(--radius-full);
-  background: var(--white);
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.session-close-dialog > footer .primary {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--white);
-}
-
-.session-close-dialog > footer button:disabled,
-.session-close-dialog > header button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.session-overview-close-button {
-  margin: 8px 0 12px;
-  min-height: 46px;
-  font-size: 13px;
-  letter-spacing: 0.04em;
-}
-
 .session-close-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
-}
-
-.managed-table-live-meta {
-  flex-wrap: wrap;
-}
-
-.managed-table-live-meta small {
-  width: 100%;
-  color: var(--text-muted);
-  font-size: 9px;
-}
-
-.managed-table-live-meta .managed-table-pending-count {
-  color: #8a4c10;
-  font-weight: 700;
-}
-
-@media (max-width: 520px) {
-  .session-close-dialog {
-    gap: 11px;
-    padding: 16px;
-    border-radius: 16px;
-  }
-
-  .session-close-dialog > footer {
-    display: grid;
-    grid-template-columns: 1fr 1.5fr;
-  }
-
-  .session-close-dialog > footer button {
-    padding: 0 8px;
-    font-size: 11px;
-  }
 }
 
 .session-available-state {
@@ -1026,7 +818,7 @@
   font-size: 10px;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1023px) {
   .tables-layout.combined-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1044,7 +836,7 @@
   }
 }
 
-@media (max-width: 850px) {
+@media (max-width: 767px) {
   .tables-layout.grid-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1111,5 +903,224 @@
   .session-overview-action-grid,
   .session-overview-order-actions {
     display: none !important;
+  }
+}
+
+.floor-table {
+  align-content: center;
+  min-height: 135px;
+  cursor: pointer;
+}
+
+.floor-table-info {
+  max-width: 100%;
+  color: #597168;
+  font-size: 8px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.floor-table .preparation-timer {
+  margin: 3px 0;
+}
+
+.managed-table-top {
+  position: relative;
+  padding-right: 24px;
+}
+
+.managed-table-menu {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+}
+
+.managed-table-menu>button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #dbe8e1;
+  border-radius: 50%;
+  background: #fff;
+  color: #315b49;
+  font-size: 20px;
+}
+
+.managed-table-menu-popover {
+  position: absolute;
+  top: 31px;
+  right: 0;
+  display: grid;
+  width: 160px;
+  padding: 5px;
+  border: 1px solid #dce8e0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 10px 28px #123c2a20;
+}
+
+.managed-table-menu-popover button {
+  padding: 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: #315b49;
+  font-size: 10px;
+  text-align: left;
+}
+
+.managed-table-menu-popover button:hover {
+  background: #eff8f2;
+}
+
+.managed-table-menu-popover button.danger {
+  color: #a2473c;
+}
+
+.managed-table-live-meta {
+  align-items: center;
+}
+
+.managed-table-live-meta .preparation-timer {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+
+.session-order-preparation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 10px;
+  border: 1px solid #e2eee7;
+  border-radius: 12px;
+  background: #f6fbf7;
+}
+
+.session-order-time-edit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(60px, 85px)) auto;
+  align-items: end;
+  gap: 6px;
+}
+
+.session-order-time-edit label {
+  display: grid;
+  gap: 4px;
+  color: #527062;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.session-order-time-edit input {
+  width: 100%;
+  min-height: 33px;
+  padding: 6px;
+  border: 1px solid #d7e6dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #194535;
+}
+
+.session-order-time-edit button,
+.session-deliver-action {
+  min-height: 33px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #e5f5ec;
+  color: #126447;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.session-order-actions .session-deliver-action,
+.session-overview-order-actions .session-deliver-action {
+  background: #08794f;
+  color: #fff;
+}
+
+.session-overview-order-timer {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.table-management-modal {
+  z-index: 1300;
+}
+
+.table-management-form {
+  display: grid;
+  gap: 10px;
+  width: min(440px, 100%);
+}
+
+.table-management-form h3 {
+  margin: 2px 28px 0 0;
+  color: #174b36;
+  font: 800 19px Manrope;
+}
+
+.table-management-form p {
+  margin: 0;
+  color: #637a6e;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.table-management-form>label {
+  display: grid;
+  gap: 6px;
+  color: #49675a;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.table-management-form input {
+  min-height: 40px;
+  padding: 9px 10px;
+  border: 1px solid #dce8e1;
+  border-radius: 9px;
+  color: #214b3c;
+}
+
+.table-management-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.table-management-modal-actions button {
+  min-height: 38px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.table-archive-confirm {
+  background: #a63d35;
+  color: #fff;
+}
+
+@media (max-width: 600px) {
+  .floor-table {
+    min-height: 128px;
+  }
+
+  .session-order-preparation {
+    gap: 8px;
+  }
+
+  .session-order-time-edit {
+    grid-template-columns: repeat(2, minmax(55px, 1fr));
+    width: 100%;
+  }
+
+  .session-order-time-edit button {
+    grid-column: 1 / -1;
   }
 }

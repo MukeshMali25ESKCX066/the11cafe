@@ -1,6 +1,8 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {createTableQrImage, generateTablePoster} from './qrPoster';
+import PreparationTimer from './PreparationTimer.jsx';
+import {primaryOrderAction, selectedSessionOrder, tableStatus} from './tables-domain.js';
+import {createTableQrImage, generateTablePoster, generateTablePosterPdf} from './qrPoster';
 import './tables.css';
 import './tables-location.css';
 import './tables-theme.css';
@@ -8,13 +10,16 @@ import './tables-session.css';
 import './qr-poster.css';
 
 const apiBaseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const BillInvoice = lazy(() => import('./BillInvoice.jsx'));
 const money = value => `₹${Number(value || 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}`;
-const paymentPendingStatuses = ['PENDING', 'SUBMITTED', 'VERIFYING', 'CASH_PENDING'];
+const paymentPendingStatuses = ['PENDING', 'SUBMITTED', 'VERIFYING', 'CASH_PENDING', 'FAILED', 'LATE_PAYMENT_REVIEW', 'EXPIRED'];
 const paymentRequestStatuses = ['REQUESTED', 'PROOF_UPLOADED'];
 
-function tableStatus(table) {
-  if (table.session_status === 'PAYMENT_REQUESTED' || table.final_bill_requested_at) return 'Billing';
-  return table.session_id ? 'Occupied' : 'Available';
+function floorStatusLabel(table) {
+  const status = tableStatus(table);
+  if (status === 'Pending') return 'New Order';
+  if (status === 'Occupied') return 'Accepted / Preparing';
+  return status;
 }
 
 function formatStatus(status) {
@@ -95,17 +100,16 @@ function PaymentProof({proofId}) {
 function TablesManagement({api, role}) {
   const [tables, setTables] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
+  const [selectedOrderId, setSelectedOrderId] = useState(null);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [session, setSession] = useState(null);
   const sessionRequestVersion = useRef(0);
   const sessionLoadedId = useRef(null);
+  const sessionAbortRef = useRef(null);
   const tableRequestInFlight = useRef(false);
   const overviewPaymentsRef = useRef(null);
   const [sessionError, setSessionError] = useState('');
   const [sessionLoading, setSessionLoading] = useState(false);
-  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
-  const [closeDialogSession, setCloseDialogSession] = useState(null);
-  const [closeConfirmed, setCloseConfirmed] = useState(false);
-  const [closeError, setCloseError] = useState('');
   const [tableLoading, setTableLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -118,9 +122,16 @@ function TablesManagement({api, role}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [closeConfirm, setCloseConfirm] = useState(false);
+  const [tableActionMenuId, setTableActionMenuId] = useState(null);
+  const [editingTable, setEditingTable] = useState(null);
+  const [tableNameEditInline, setTableNameEditInline] = useState(false);
+  const [editedTableName, setEditedTableName] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [timerEdits, setTimerEdits] = useState({});
 
   const loadTables = useCallback(async () => {
-    if (tableRequestInFlight.current) return;
+    if (tableRequestInFlight.current) return null;
     tableRequestInFlight.current = true;
     try {
       const result = await api('/tables');
@@ -128,8 +139,10 @@ function TablesManagement({api, role}) {
       setSelectedId(current => result.some(table => table.id === current)
         ? current : result[0]?.id ?? null);
       setError('');
+      return result;
     } catch (requestError) {
       setError(requestError.message);
+      return null;
     } finally {
       tableRequestInFlight.current = false;
       setTableLoading(false);
@@ -140,24 +153,36 @@ function TablesManagement({api, role}) {
 
   const loadSession = useCallback(async sessionId => {
     const requestVersion = ++sessionRequestVersion.current;
+    sessionAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionAbortRef.current = controller;
     if (!sessionId) {
       setSession(null);
+      setSelectedOrderId(null);
       setSessionError('');
       setSessionLoading(false);
       sessionLoadedId.current = null;
       return;
     }
     setSessionError('');
-    if (sessionLoadedId.current !== sessionId) setSessionLoading(true);
+    if (sessionLoadedId.current !== sessionId) {
+      setSession(null);
+      setSelectedOrderId(null);
+      setSessionLoading(true);
+    }
     try {
-      const result = await api(`/admin/sessions/${sessionId}`);
+      const result = await api(`/admin/sessions/${sessionId}`, {signal: controller.signal});
       if (requestVersion === sessionRequestVersion.current) {
         setSession(result);
+        const availableOrders = result.orders || [];
+        const activeOrder = availableOrders.find(order => ['NEW','ACCEPTED','PREPARING','READY'].includes(order.status));
+        setSelectedOrderId(current => availableOrders.some(order => order.id === current)
+          ? current : activeOrder?.id ?? availableOrders[availableOrders.length - 1]?.id ?? null);
         sessionLoadedId.current = sessionId;
         setSessionError('');
       }
     } catch (requestError) {
-      if (requestVersion === sessionRequestVersion.current) setSessionError(requestError.message);
+      if (requestVersion === sessionRequestVersion.current && requestError.name !== 'AbortError') setSessionError(requestError.message);
     } finally {
       if (requestVersion === sessionRequestVersion.current) setSessionLoading(false);
     }
@@ -201,40 +226,84 @@ function TablesManagement({api, role}) {
   const tablesByArea = areaName => filteredTables.filter(table =>
     String(table.area || 'INDOOR').toUpperCase() === areaName
   );
-  const counts = {
-    total: tables.length,
-    occupied: tables.filter(table => tableStatus(table) === 'Occupied').length,
-    available: tables.filter(table => tableStatus(table) === 'Available').length,
-    billing: tables.filter(table => tableStatus(table) === 'Billing').length
-  };
   const verifiedPayments = session?.payments || [];
   const orderPaymentRequests = session?.order_payment_requests || [];
   const verifiedByMethod = verifiedPayments.reduce((total, payment) => {
+    if (payment.payment_type === 'KHATA') return total;
     total[payment.method] = (total[payment.method] || 0) + Number(payment.amount || 0);
     return total;
   }, {});
-  const pendingOrderPayments = orderPaymentRequests.filter(request => paymentPendingStatuses.includes(request.status));
+  const pendingOrderPayments = orderPaymentRequests.filter(request =>
+    Number(request.amount)>0&&paymentPendingStatuses.includes(request.status)
+  );
   const pendingAmount = pendingOrderPayments.reduce((total, request) => total + Number(request.amount || 0), 0);
+  const hasKhataBill = (session?.khata_entries || []).some(entry => entry.entry_type === 'BILL');
   const pendingFinalPayment = session
-    && ['AWAITING_METHOD', ...paymentRequestStatuses].includes(session.payment_request_status)
+    && (['AWAITING_METHOD', ...paymentRequestStatuses].includes(session.payment_request_status)
+      || session.payment_request_status === 'DUE' && !hasKhataBill)
+    && Number(session.grand_total) > 0
     && Number(session.amount_due) > 0;
   const pendingPaymentTotal = pendingAmount + (pendingFinalPayment ? Number(session.amount_due || 0) : 0);
-  const outstanding = Number(session?.closure_readiness?.outstandingBalance ??
-    session?.amount_due ?? session?.grand_total ?? 0);
+  const outstanding = Number(session?.payment_summary?.outstanding ??
+    session?.closure_readiness?.outstandingBalance ?? session?.amount_due ?? session?.grand_total ?? 0);
   const sessionOrders = session?.orders || [];
-  const sessionPendingPaymentCount = Number(session?.pending_order_payments || 0)
-    + Number(session?.pending_payment_requests || 0);
+  const selectedOrder = selectedSessionOrder(sessionOrders, selectedOrderId);
+  const selectedOrderPayment = selectedOrder
+    ? orderPaymentRequests.find(request => Number(request.order_id) === Number(selectedOrder.id))
+    : null;
+  const selectedOrderVerifiedPayment = selectedOrder
+    ? verifiedPayments.find(payment => Number(payment.order_id) === Number(selectedOrder.id))
+    : null;
   const newOrderCount = sessionOrders.filter(order => order.status === 'NEW').length;
   const billOrders = sessionOrders.filter(order => order.status !== 'CANCELLED');
-  const statusCounts = {
+  const statusCounts = session?.status_counters ? {
+    served: Number(session.status_counters.served),
+    preparing: Number(session.status_counters.preparing),
+    pending: Number(session.status_counters.active),
+    cancelled: Number(session.status_counters.cancelled)
+  } : {
     served: sessionOrders.filter(order => order.status === 'SERVED').length,
     preparing: sessionOrders.filter(order => order.status === 'PREPARING').length,
     pending: sessionOrders.filter(order => !['SERVED', 'CANCELLED'].includes(order.status)).length,
     cancelled: sessionOrders.filter(order => order.status === 'CANCELLED').length
   };
+  const savedInvoice = session?.final_bill_snapshot || {};
+  const adminInvoice = {
+    ...savedInvoice,
+    config: savedInvoice.config || savedInvoice.billing_config || session?.billing_config || {},
+    invoice_number: savedInvoice.invoice_number || `SESSION-${session?.session_id || ''}`,
+    created_at: savedInvoice.created_at || session?.started_at,
+    table: {name: session?.table_name},
+    session: {id: session?.session_id, started_at: session?.started_at},
+    customer: {name: session?.customer_name || 'Walk-in Customer', mobile: session?.customer_mobile},
+    items: savedInvoice.items || billOrders.flatMap(order => order.items.map(item => ({
+      ...item, order_id: order.id, order_number: order.order_number || order.slip_no
+    }))),
+    subtotal: savedInvoice.subtotal ?? session?.subtotal,
+    discount: savedInvoice.discount ?? session?.discount,
+    tax_components: savedInvoice.tax_components || (Number(session?.tax_amount) > 0
+      ? [{name: 'Tax / GST', amount: Number(session.tax_amount)}] : []),
+    grand_total: savedInvoice.grand_total ?? session?.grand_total,
+    amount_due: outstanding,
+    payment_summary: {
+      payment_method: session?.payment_method,
+      payment_status: session?.payment_status || 'PENDING',
+      cash_received: verifiedByMethod.CASH || 0,
+      upi_verified: verifiedByMethod.UPI || 0,
+      khata_credit: session?.payment_summary?.khata_credit || savedInvoice.khata_credit || 0,
+      outstanding_balance: outstanding
+    }
+  };
 
   function selectTable(table) {
+    sessionAbortRef.current?.abort();
+    sessionRequestVersion.current += 1;
+    setSession(null);
+    setSelectedOrderId(null);
+    setSessionLoading(Boolean(table.session_id));
+    setSessionError('');
     setSelectedId(table.id);
+    setMobilePanelOpen(true);
     setPanelView('overview');
     setExpandedOrderId(null);
     loadSession(table.session_id);
@@ -264,6 +333,47 @@ function TablesManagement({api, role}) {
     }
   }
 
+  function openTableEdit(table, inline = false) {
+    setTableActionMenuId(null);
+    setEditingTable(table);
+    setTableNameEditInline(inline);
+    setEditedTableName(table.table_name);
+    setError('');
+  }
+
+  async function saveTableName(event) {
+    event.preventDefault();
+    if(!editingTable||busy)return;
+    const name=editedTableName.trim();
+    if(!name||name.length>60){setError('Table name must contain 1 to 60 characters.');return;}
+    setBusy(true);setError('');setMessage('');
+    try{
+      await api(`/tables/${editingTable.id}`,{
+        method:'PATCH',
+        body:JSON.stringify({table_name:name})
+      });
+      setTables(current=>current.map(table=>table.id===editingTable.id?{...table,table_name:name}:table));
+      setEditingTable(null);
+      setTableNameEditInline(false);
+      setMessage('Table name updated. QR destination and table ID remain unchanged.');
+      await refreshSelected();
+    }catch(requestError){setError(requestError.message);}
+    finally{setBusy(false);}
+  }
+
+  async function archiveTable() {
+    if(!deleteTarget||busy)return;
+    setBusy(true);setError('');setMessage('');
+    try{
+      await api(`/tables/${deleteTarget.id}`,{method:'DELETE'});
+      setDeleteTarget(null);
+      setSession(null);
+      setMessage(`${deleteTarget.table_name} was archived. Its order and session history is preserved.`);
+      await loadTables();
+    }catch(requestError){setError(requestError.message);}
+    finally{setBusy(false);}
+  }
+
   async function showQr(table) {
     setError('');
     setMessage('');
@@ -281,16 +391,32 @@ function TablesManagement({api, role}) {
 
   async function downloadQr() {
     if (!selectedTable) return setError('Select a table first.');
+    await downloadTableQr(selectedTable);
+  }
+
+  async function downloadTableQr(table) {
     try {
-      const result = qr?.tableId === selectedTable.id
+      const result = qr?.tableId === table.id
         ? qr
-        : await api(`/tables/${selectedTable.id}/qr`);
+        : await api(`/tables/${table.id}/qr`);
       const generatedQr = result.codeImage ? result : await createTableQrImage(result.url);
       const link = document.createElement('a');
       link.href = generatedQr.image;
-      link.download = `${selectedTable.table_name.replace(/\s+/g, '-').toLowerCase()}-qr.png`;
+      link.download = `${table.table_name.replace(/\s+/g, '-').toLowerCase()}-qr.png`;
       link.click();
       setError('');
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  async function downloadPosterPdf() {
+    const table = tables.find(item => item.id === qr?.tableId);
+    if (!table || !qr) return setError('Generate this table QR first.');
+    setError('');
+    try {
+      await generateTablePosterPdf(table, qr);
+      setMessage(`${table.table_name} QR poster PDF downloaded.`);
     } catch (requestError) {
       setError(requestError.message);
     }
@@ -316,8 +442,10 @@ function TablesManagement({api, role}) {
   }
 
   async function refreshSelected() {
-    await loadTables();
-    if (selectedTable?.session_id) await loadSession(selectedTable.session_id);
+    const refreshedTables=await loadTables();
+    if(!refreshedTables)return;
+    const refreshedTable=refreshedTables.find(table=>table.id===selectedId);
+    await loadSession(refreshedTable?.session_id||null);
   }
 
   async function runAction(action, successMessage) {
@@ -329,8 +457,10 @@ function TablesManagement({api, role}) {
       const result = await action();
       setMessage(typeof successMessage === 'function' ? successMessage(result) : successMessage);
       await refreshSelected();
+      return true;
     } catch (requestError) {
       setError(requestError.message);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -339,14 +469,18 @@ function TablesManagement({api, role}) {
   async function updateOrderStatus(order, nextStatus) {
     const body = {};
     if (nextStatus === 'ACCEPTED') {
-      const estimate = window.prompt('Estimated preparation time in minutes (1–240):', '15');
-      if (estimate === null) return;
-      const minutes = Number(estimate);
-      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) {
-        setError('Enter an estimated preparation time from 1 to 240 minutes.');
+      const minutesValue = window.prompt('Preparation time in minutes (0–240):', '15');
+      if (minutesValue === null) return;
+      const secondsValue = window.prompt('Additional preparation time in seconds (0–59):', '0');
+      if (secondsValue === null) return;
+      const minutes = Number(minutesValue), seconds = Number(secondsValue);
+      if (!Number.isInteger(minutes)||minutes<0||!Number.isInteger(seconds)||seconds<0||seconds>59
+        ||minutes*60+seconds<1||minutes*60+seconds>14400) {
+        setError('Enter a preparation duration between 1 second and 4 hours.');
         return;
       }
       body.estimated_minutes = minutes;
+      body.estimated_seconds = seconds;
     }
     if (nextStatus === 'CANCELLED') {
       const reason = window.prompt('Reason for rejecting this order:');
@@ -366,11 +500,15 @@ function TablesManagement({api, role}) {
   async function acceptPendingOrders() {
     const ordersToAccept = sessionOrders.filter(order => order.status === 'NEW');
     if (!ordersToAccept.length || busy) return;
-    const estimateValue = window.prompt('Estimated preparation time for these orders in minutes (1–240):', '15');
+    const estimateValue = window.prompt('Preparation time in minutes (0–240):', '15');
     if (estimateValue === null) return;
-    const estimatedMinutes = Number(estimateValue);
-    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1 || estimatedMinutes > 240) {
-      setError('Enter an estimated preparation time from 1 to 240 minutes.');
+    const secondsValue = window.prompt('Additional preparation time in seconds (0–59):', '0');
+    if (secondsValue === null) return;
+    const estimatedMinutes = Number(estimateValue), estimatedSeconds = Number(secondsValue);
+    if (!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+      ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+      ||estimatedMinutes*60+estimatedSeconds<1||estimatedMinutes*60+estimatedSeconds>14400) {
+      setError('Enter a preparation duration between 1 second and 4 hours.');
       return;
     }
 
@@ -381,7 +519,7 @@ function TablesManagement({api, role}) {
         try {
           await api(`/orders/${order.id}/status`, {
             method: 'PATCH',
-            body: JSON.stringify({status: 'ACCEPTED', estimated_minutes: estimatedMinutes})
+            body: JSON.stringify({status: 'ACCEPTED', estimated_minutes: estimatedMinutes,estimated_seconds:estimatedSeconds})
           });
           accepted += 1;
         } catch (requestError) {
@@ -432,18 +570,28 @@ function TablesManagement({api, role}) {
 
   async function verifyOrderPayment(request) {
     if (role !== 'ADMIN') return;
-    const maxPrepMinutes = Number(session?.max_prep_minutes) || 120;
-    const estimateValue = window.prompt(`Preparation estimate for this order in minutes (1–${maxPrepMinutes}):`, '15');
-    if (estimateValue === null) return;
-    const estimatedMinutes = Number(estimateValue);
-    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes < 1 || estimatedMinutes > maxPrepMinutes) {
-      setError(`Enter an estimated preparation time from 1 to ${maxPrepMinutes} minutes.`);
+    const expectedAmount=Number(request.amount||0);
+    const amountValue=window.prompt(
+      request.method==='CASH'?'Cash actually received (₹):':'Amount verified in bank / UPI account (₹):',
+      expectedAmount.toFixed(2)
+    );
+    if(amountValue===null)return;
+    const verifiedAmount=Number(amountValue);
+    if(!Number.isFinite(verifiedAmount)||Math.round(verifiedAmount*100)!==Math.round(expectedAmount*100)){
+      setError(`Enter the exact confirmed amount of ${money(expectedAmount)}. Use the order confirmation popup to add a cash shortfall to KhataBook.`);
       return;
     }
-    const receivedAmount = request.method === 'CASH'
-      ? window.prompt('Cash amount actually received (₹):', String(request.amount ?? ''))
-      : undefined;
-    if (request.method === 'CASH' && receivedAmount === null) return;
+    const estimateValue = window.prompt('Preparation estimate in minutes (0–240):', '15');
+    if (estimateValue === null) return;
+    const secondsValue=window.prompt('Additional preparation time in seconds (0–59):','0');
+    if(secondsValue===null)return;
+    const estimatedMinutes = Number(estimateValue),estimatedSeconds=Number(secondsValue);
+    if(!Number.isInteger(estimatedMinutes)||estimatedMinutes<0
+      ||!Number.isInteger(estimatedSeconds)||estimatedSeconds<0||estimatedSeconds>59
+      ||estimatedMinutes*60+estimatedSeconds<1||estimatedMinutes*60+estimatedSeconds>14400){
+      setError('Enter a preparation duration between 1 second and 4 hours.');
+      return;
+    }
     const confirmation = request.method === 'CASH'
       ? 'Confirm that the cash amount was physically received.'
       : 'Confirm that the UPI credit appears in the cafe bank or UPI account. A screenshot or UTR alone is not verification.';
@@ -452,13 +600,38 @@ function TablesManagement({api, role}) {
       () => api(`/admin/order-payments/${request.id}/verify`, {
         method: 'POST',
         body: JSON.stringify({
-          prep_minutes: estimatedMinutes,
-          received_amount: receivedAmount,
-          idempotency_key: crypto.randomUUID()
+          received_amount:request.method==='CASH'?verifiedAmount:undefined,
+          verified_amount:request.method==='UPI'?verifiedAmount:undefined,
+          estimated_minutes: estimatedMinutes,estimated_seconds:estimatedSeconds
         })
       }),
       request.method === 'CASH' ? 'Cash received and order accepted.' : 'UPI payment verified and order accepted.'
     );
+  }
+
+  async function setOrderPreparationTime(order){
+    const edit=timerEdits[order.id]||{
+      minutes:String(order.estimated_minutes??0),
+      seconds:String(order.estimated_seconds??0)
+    };
+    const minutes=Number(edit.minutes),seconds=Number(edit.seconds);
+    const total=minutes*60+seconds;
+    if(!Number.isInteger(minutes)||minutes<0||!Number.isInteger(seconds)||seconds<0||seconds>59
+      ||total<1||total>14400){
+      setError('Enter a preparation duration between 1 second and 4 hours.');
+      return;
+    }
+    const succeeded=await runAction(
+      ()=>api(`/orders/${order.id}/eta`,{
+        method:'PATCH',
+        body:JSON.stringify({estimated_minutes:minutes,estimated_seconds:seconds})
+      }),
+      'Preparation timer updated.'
+    );
+    if(!succeeded)return;
+    setTimerEdits(current=>{
+      const next={...current};delete next[order.id];return next;
+    });
   }
 
   async function rejectOrderPayment(request) {
@@ -475,69 +648,30 @@ function TablesManagement({api, role}) {
   }
 
   async function closeSession() {
-    if (!session?.session_id || role !== 'ADMIN' || busy) return;
-    setBusy(true);
-    setError('');
-    setCloseError('');
-    setCloseConfirmed(false);
-    try {
-      const current = await api(`/admin/sessions/${session.session_id}`);
-      setCloseDialogSession(current);
-      setCloseDialogOpen(true);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
+    if (!session?.closure_readiness?.eligible || role !== 'ADMIN') return;
+    setCloseConfirm(true);
   }
 
-  async function extendSession() {
-    if (!session?.session_id || role !== 'ADMIN' || busy) return;
+  async function confirmCloseSession() {
+    if (busy || !session?.closure_readiness?.eligible) return;
+    setCloseConfirm(false);
     await runAction(
-      () => api(`/admin/sessions/${session.session_id}/extend`, {method: 'POST'}),
-      'Session activity window extended.'
+      () => api(`/admin/sessions/${session.session_id}/close`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      }),
+      'Table session closed.'
     );
   }
 
-  async function confirmSessionClose() {
-    if (!closeDialogSession?.session_id || !closeConfirmed || busy) return;
-    setBusy(true);
-    setCloseError('');
-    setError('');
-    try {
-      await api(`/admin/sessions/${closeDialogSession.session_id}/close`, {
-        method: 'POST',
-        body: JSON.stringify({confirmed: true})
-      });
-      setCloseDialogOpen(false);
-      setCloseDialogSession(null);
-      setCloseConfirmed(false);
-      setSession(null);
-      sessionLoadedId.current = null;
-      setMessage(`Session #${closeDialogSession.session_id} closed. The table is available for the next customer.`);
-      await loadTables();
-    } catch (requestError) {
-      setCloseError(requestError.message);
-      if (requestError.readiness) {
-        setCloseDialogSession(current => current ? {
-          ...current,
-          closure_readiness: requestError.readiness
-        } : current);
-      }
-      try {
-        const latest = await api(`/admin/sessions/${closeDialogSession.session_id}`);
-        setCloseDialogSession(latest);
-      } catch (refreshError) {
-        console.error('Session closure preview refresh failed:', refreshError);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function printBill() {
+  function printBill(format='a4') {
     if (panelView !== 'bill') setPanelView('bill');
-    window.setTimeout(() => window.print(), 100);
+    const printClass=format==='thermal'?'bill-print-thermal':'bill-print-a4';
+    window.setTimeout(() => {
+      document.body.classList.add(printClass);
+      try { window.print(); }
+      finally { document.body.classList.remove(printClass); }
+    }, 100);
   }
 
   function focusOverviewPayments() {
@@ -564,6 +698,7 @@ function TablesManagement({api, role}) {
   const finalPaymentCanBeRejected = role === 'ADMIN'
     && paymentRequestStatuses.includes(session?.payment_request_status);
   const canRequestBill = session?.session_status === 'ACTIVE' && !session?.final_bill_requested_at;
+  const canClose = role === 'ADMIN' && Boolean(session?.closure_readiness?.eligible);
   const zeroAmountEligible = Boolean(session?.closure_readiness?.zeroAmountEligible);
   const orderPaymentStatus = order => {
     const request = orderPaymentRequests.find(item => Number(item.order_id) === Number(order.id));
@@ -573,24 +708,199 @@ function TablesManagement({api, role}) {
   };
 
   function renderOrderActions(order) {
-    if (order.status === 'NEW') return <>
-      <button type="button" disabled={busy} onClick={() => updateOrderStatus(order, 'ACCEPTED')}>Accept</button>
-      {!session?.final_bill_requested_at && <button type="button" disabled={busy} className="session-danger-action" onClick={() => updateOrderStatus(order, 'CANCELLED')}>Reject</button>}
+    const allowedByStatus = {
+      NEW: ['ACCEPTED', 'CANCELLED'],
+      ACCEPTED: ['PREPARING', 'READY', 'CANCELLED'],
+      PREPARING: ['READY', 'CANCELLED'],
+      READY: ['CANCELLED'],
+      SERVED: [],
+      CANCELLED: []
+    };
+    const options = allowedByStatus[order.status] || [];
+    const canDeliver=['ACCEPTED','PREPARING','READY'].includes(order.status);
+    if (!options.length&&!canDeliver) return null;
+    return (
+      <>
+        {canDeliver&&<button type="button" className="session-deliver-action" disabled={busy}
+          onClick={()=>{if(window.confirm(`Confirm that order ${order.order_number||order.slip_no} was delivered?`))updateOrderStatus(order,'SERVED')}}>
+          Deliver
+        </button>}
+        {options.length>0&&<label className="session-order-status-update">
+          <span>Update Status</span>
+          <select disabled={busy} defaultValue="" onChange={async event=>{
+            const nextStatus=event.target.value;event.target.value='';
+            if(nextStatus)await updateOrderStatus(order,nextStatus);
+          }}>
+            <option value="" disabled>Select status</option>
+            {options.map(status=><option key={status} value={status}>{formatStatus(status)}</option>)}
+          </select>
+        </label>}
+      </>
+    );
+  }
+
+  function renderTableActionMenu(table) {
+    if (role !== 'ADMIN') return null;
+    return (
+      <div className="managed-table-menu" onClick={event => event.stopPropagation()}>
+        <button type="button" aria-label={`More actions for ${table.table_name}`} aria-expanded={tableActionMenuId === table.id}
+          onClick={event => {
+            event.stopPropagation();
+            setTableActionMenuId(current => current === table.id ? null : table.id);
+          }}>⋮</button>
+        {tableActionMenuId === table.id && <div className="managed-table-menu-popover">
+          <button type="button" onClick={event => {event.stopPropagation(); openTableEdit(table);}}>Change Table Name</button>
+          <button type="button" onClick={event => {event.stopPropagation(); showQr(table);}}>Generate Poster</button>
+          <button type="button" onClick={event => {event.stopPropagation(); downloadTableQr(table);}}>Generate QR</button>
+          <button type="button" className="danger" onClick={event => {
+            event.stopPropagation();
+            setTableActionMenuId(null);
+            setDeleteTarget(table);
+          }}>Delete Table</button>
+        </div>}
+      </div>
+    );
+  }
+
+  function renderPrimaryOrderAction() {
+    if (!selectedOrder) return <button type="button" className="session-overview-primary" disabled>No order selected</button>;
+    const action = primaryOrderAction(selectedOrder.status);
+    if (!action) return <button type="button" className="session-overview-primary" disabled>
+      {selectedOrder.status === 'SERVED' ? 'Order Delivered' : 'No next action available'}
+    </button>;
+    return <button type="button" className="session-overview-primary" disabled={busy}
+      onClick={() => {
+        if (action.status === 'SERVED'
+          && !window.confirm(`Confirm that order ${selectedOrder.order_number || selectedOrder.slip_no} was delivered?`)) return;
+        updateOrderStatus(selectedOrder, action.status);
+      }}>{action.label}</button>;
+  }
+
+  function renderAcceptedOrdersOverview() {
+    const acceptedOrders=sessionOrders.filter(order=>['ACCEPTED','PREPARING','READY'].includes(order.status));
+    return <section className="accepted-orders-overview">
+      <header className="accepted-orders-header">
+        <div><span>▤</span><b>{selectedTable?.table_name || 'Table'} – Accepted Orders</b></div>
+        <span className="accepted-orders-count">{acceptedOrders.length} Accepted</span>
+      </header>
+      <div className="accepted-orders-list">
+        {acceptedOrders.map(order=>(
+          <article className="accepted-order-card" key={order.id}>
+            <div className="accepted-order-card-main">
+              <div className="accepted-order-reference">
+                <span>Order #{order.order_number || order.slip_no}</span>
+                <b><i>✓</i> Accepted</b>
+              </div>
+              <div className="accepted-order-items">
+                {order.items.map((item,index)=>(
+                  <div key={`${order.id}-${index}`}>
+                    {item.image_url?<img src={item.image_url} alt="" />:<span className="accepted-order-item-fallback">☕</span>}
+                    <span><b>{item.item_name}</b><small>{item.quantity} × {money(item.unit_price)}</small></span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="accepted-order-actions">
+              <PreparationTimer order={order}/>
+              <button type="button" disabled={busy} onClick={()=>{
+                if(window.confirm(`Confirm that order ${order.order_number || order.slip_no} was delivered?`))
+                  updateOrderStatus(order,'SERVED');
+              }}>Deliver Order</button>
+            </div>
+          </article>
+        ))}
+        {!acceptedOrders.length&&<div className="accepted-orders-empty">
+          <span>✓</span><b>No accepted orders</b><small>Accepted orders will appear here with their preparation timer.</small>
+        </div>}
+      </div>
+      <footer>Tap Deliver Order after serving the item to customer.</footer>
+    </section>;
+  }
+
+  function renderInlineTableNameEditor() {
+    if (editingTable?.id === selectedTable?.id && tableNameEditInline) return (
+      <form className="session-inline-table-editor" onSubmit={saveTableName}>
+        <label>Table Name<input autoFocus required maxLength={60} value={editedTableName}
+          onChange={event => setEditedTableName(event.target.value)}/></label>
+        <div>
+          <button type="button" className="secondary" disabled={busy} onClick={() => {
+            setEditingTable(null);
+            setTableNameEditInline(false);
+          }}>Cancel</button>
+          <button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : 'Update'}</button>
+        </div>
+      </form>
+    );
+    return <button type="button" className="session-inline-table-name" onClick={() => openTableEdit(selectedTable, true)}>
+      <span>{selectedTable?.table_name}</span><small>Edit table name</small>
+    </button>;
+  }
+
+  function renderOverviewOrderDetails() {
+    if (!sessionOrders.length) return <p className="session-empty">No orders belong to this active session.</p>;
+    const paymentStatus = selectedOrderPayment?.status
+      || (selectedOrderVerifiedPayment ? 'VERIFIED' : 'NOT_REQUIRED');
+    const paymentMethod = selectedOrderPayment?.method || selectedOrderVerifiedPayment?.method || 'Not required';
+    return <>
+      <div className="session-overview-order-selector" aria-label="Select order">
+        {sessionOrders.map(order => (
+          <button type="button" key={order.id} className={selectedOrder?.id === order.id ? 'active' : ''}
+            onClick={() => setSelectedOrderId(order.id)}>
+            <span>#{order.order_number || order.slip_no}</span>
+            <small>{formatStatus(order.status)}</small>
+          </button>
+        ))}
+      </div>
+      {selectedOrder && <div className="session-overview-reference-grid">
+        <section className="session-overview-left">
+          <div className="session-section-heading"><h3>Table Name</h3></div>
+          {renderInlineTableNameEditor()}
+          <PreparationTimer order={selectedOrder}/>
+          {['ACCEPTED','PREPARING'].includes(selectedOrder.status) && <div className="session-order-time-edit">
+            <label>Minutes<input type="number" min="0" max="240" step="1"
+              value={timerEdits[selectedOrder.id]?.minutes ?? String(selectedOrder.estimated_minutes ?? 0)}
+              onChange={event => setTimerEdits(current => ({...current,[selectedOrder.id]:{
+                minutes:event.target.value,
+                seconds:current[selectedOrder.id]?.seconds ?? String(selectedOrder.estimated_seconds ?? 0)
+              }}))}/></label>
+            <label>Seconds<input type="number" min="0" max="59" step="1"
+              value={timerEdits[selectedOrder.id]?.seconds ?? String(selectedOrder.estimated_seconds ?? 0)}
+              onChange={event => setTimerEdits(current => ({...current,[selectedOrder.id]:{
+                minutes:current[selectedOrder.id]?.minutes ?? String(selectedOrder.estimated_minutes ?? 0),
+                seconds:event.target.value
+              }}))}/></label>
+            <button type="button" disabled={busy} onClick={() => setOrderPreparationTime(selectedOrder)}>Set Time</button>
+          </div>}
+        </section>
+        <section className="session-overview-right">
+          <div className="session-section-heading"><h3>Order Details</h3><span>#{selectedOrder.order_number || selectedOrder.slip_no}</span></div>
+          <div className="session-overview-order-items">
+            {selectedOrder.items.map((item,index) => (
+              <div key={`${selectedOrder.id}-${index}`}>
+                {item.image_url && <img src={item.image_url} alt="" />}
+                <span><b>{item.item_name}</b><small>{item.quantity} × {money(item.unit_price)}</small></span>
+                <strong>{money(item.line_total)}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="session-overview-order-totals">
+            <span>Subtotal<b>{money(selectedOrder.total)}</b></span>
+            <span>Discount<b>{money(session?.discount || 0)}</b></span>
+            <span className="total">Total Amount<b>{money(Number(selectedOrder.total || 0) - Number(session?.discount || 0))}</b></span>
+          </div>
+          <div className="session-overview-payment-card">
+            <div className="session-section-heading"><h3>Payment Verification</h3>
+              <span className={`session-status-chip ${String(paymentStatus).toLowerCase()}`}>{formatStatus(paymentStatus)}</span>
+            </div>
+            <p><span>Method</span><b>{formatStatus(paymentMethod)}</b></p>
+            <p><span>UTR / Reference</span><b>{selectedOrderPayment?.customer_reference || selectedOrderVerifiedPayment?.external_reference || '—'}</b></p>
+            <p><span>Amount</span><b>{money(selectedOrderPayment?.amount || selectedOrderVerifiedPayment?.amount || 0)}</b></p>
+            {selectedOrderPayment?.proof_id && <PaymentProof proofId={selectedOrderPayment.proof_id}/>}
+          </div>
+        </section>
+      </div>}
+      <div className="session-overview-primary-action">{renderPrimaryOrderAction()}</div>
     </>;
-    if (order.status === 'ACCEPTED') return <>
-      <button type="button" disabled={busy} onClick={() => updateOrderStatus(order, 'PREPARING')}>Mark Preparing</button>
-      <button type="button" disabled={busy} onClick={() => updateOrderStatus(order, 'READY')}>Mark Ready</button>
-      {!session?.final_bill_requested_at && <button type="button" disabled={busy} className="session-danger-action" onClick={() => updateOrderStatus(order, 'CANCELLED')}>Reject</button>}
-    </>;
-    if (order.status === 'PREPARING') return <>
-      <button type="button" disabled={busy} onClick={() => updateOrderStatus(order, 'READY')}>Mark Ready</button>
-      {!session?.final_bill_requested_at && <button type="button" disabled={busy} className="session-danger-action" onClick={() => updateOrderStatus(order, 'CANCELLED')}>Reject</button>}
-    </>;
-    if (order.status === 'READY') return <>
-      <button type="button" disabled={busy} onClick={() => updateOrderStatus(order, 'SERVED')}>Mark Served</button>
-      {!session?.final_bill_requested_at && <button type="button" disabled={busy} className="session-danger-action" onClick={() => updateOrderStatus(order, 'CANCELLED')}>Reject</button>}
-    </>;
-    return null;
   }
 
   function renderOrders() {
@@ -616,9 +926,33 @@ function TablesManagement({api, role}) {
                 <b>{money(item.line_total)}</b>
               </li>
             ))}</ul>
+            <div className="session-order-preparation">
+              <PreparationTimer order={order}/>
+              {['ACCEPTED','PREPARING'].includes(order.status)&&<div className="session-order-time-edit">
+                <label>Minutes<input type="number" min="0" max="240" step="1" value={timerEdits[order.id]?.minutes??String(order.estimated_minutes??0)}
+                  onChange={event=>setTimerEdits(current=>({...current,[order.id]:{
+                    minutes:event.target.value,
+                    seconds:current[order.id]?.seconds??String(order.estimated_seconds??0)
+                  }}))}/></label>
+                <label>Seconds<input type="number" min="0" max="59" step="1" value={timerEdits[order.id]?.seconds??String(order.estimated_seconds??0)}
+                  onChange={event=>setTimerEdits(current=>({...current,[order.id]:{
+                    minutes:current[order.id]?.minutes??String(order.estimated_minutes??0),
+                    seconds:event.target.value
+                  }}))}/></label>
+                <button type="button" disabled={busy} onClick={()=>setOrderPreparationTime(order)}>Set Time</button>
+              </div>}
+            </div>
             <div className="session-order-meta">
               <span>Payment: {formatStatus(orderPaymentStatus(order))}</span>
               <span>Order: {formatStatus(order.status)}</span>
+            </div>
+            <div className="session-order-timeline" aria-label={`Tracking timeline for ${order.order_number || order.slip_no}`}>
+              <b>Order Tracking</b>
+              <span className={order.created_at?'complete':''}>Placed · {formatDateTime(order.created_at)}</span>
+              <span className={order.accepted_at?'complete':''}>Accepted · {formatDateTime(order.accepted_at)}</span>
+              <span className={order.accepted_at?'complete':''}>Preparing · {formatDateTime(order.accepted_at)}</span>
+              <span className={order.ready_at?'complete':''}>Ready · {formatDateTime(order.ready_at)}</span>
+              <span className={order.served_at?'complete':''}>Delivered · {formatDateTime(order.served_at)}</span>
             </div>
             {order.cancel_reason && <p className="session-order-notes">Reason: {order.cancel_reason}</p>}
             {renderOrderActions(order) && (
@@ -693,6 +1027,12 @@ function TablesManagement({api, role}) {
             {request.reference && <span>Payment request reference: {request.reference}</span>}
             {request.rejectionReason && <span>Reason: {request.rejectionReason}</span>}
           </div>
+          {!request.finalBill&&request.request?.method_history?.length>0&&<div className="session-payment-history">
+            <b>Previous methods</b>
+            {request.request.method_history.map((entry,index)=><small key={`${entry.previous_reference}-${index}`}>
+              {entry.previous_method} · {formatStatus(entry.previous_status)} → {entry.next_method} · {formatDateTime(entry.created_at)}
+            </small>)}
+          </div>}
           {request.proofId
             ? <PaymentProof proofId={request.proofId}/>
             : <p className="session-payment-proof-note">No payment proof submitted.</p>}
@@ -740,27 +1080,10 @@ function TablesManagement({api, role}) {
     </>;
     if (panelView === 'bill') return <div className="session-bill-sheet">
       <div className="session-section-heading"><h3>Complete Bill</h3><span>Bill #{session.bill_id}</span></div>
-      <div className="session-bill-meta"><span>{session.table_name} · Session #{session.session_id}</span><span>{formatDateTime(session.started_at)}</span></div>
-      {session.customer_name && <p className="session-customer">Customer: {session.customer_name}{session.customer_mobile ? ` · ${session.customer_mobile}` : ''}</p>}
-      <div className="session-bill-items">
-        {billOrders.flatMap(order => order.items.map((item, index) => (
-          <div key={`${order.id}-${index}`}>
-            <span>{item.quantity} × {item.item_name}<small>{money(item.unit_price)} each</small></span>
-            <b>{money(item.line_total)}</b>
-          </div>
-        )))}
-        {!billOrders.length && <p className="session-empty">No billable order items.</p>}
-      </div>
-      <div className="session-bill-totals">
-        <div><span>Subtotal</span><b>{money(session.subtotal)}</b></div>
-        <div><span>Tax</span><b>{money(session.tax_amount)}</b></div>
-        <div><span>Discount</span><b>−{money(session.discount)}</b></div>
-        <div className="grand-total"><span>Total bill</span><b>{money(session.grand_total)}</b></div>
-        <div><span>Paid</span><b>{money(session.paid_amount)}</b></div>
-        <div className="outstanding"><span>Outstanding</span><b>{money(outstanding)}</b></div>
-      </div>
+      <Suspense fallback={<p className="session-empty">Loading bill…</p>}><BillInvoice invoice={adminInvoice}/></Suspense>
       <div className="session-action-row">
-        <button type="button" onClick={printBill}>Print / Save PDF</button>
+        <button type="button" onClick={()=>printBill('a4')}>Print A4 / Save PDF</button>
+        <button type="button" onClick={()=>printBill('thermal')}>Print 80mm</button>
         <button type="button" onClick={shareBill}>Share e-bill</button>
       </div>
     </div>;
@@ -787,118 +1110,38 @@ function TablesManagement({api, role}) {
       {session.closure_readiness?.reasons?.length > 0 && (
         <div className="session-closure-reasons"><b>Cannot close yet</b><ul>{session.closure_readiness.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>
       )}
-      {role === 'ADMIN' && <button type="button" className="session-close-button" disabled={busy} onClick={closeSession}>
-        {busy ? 'Please wait…' : 'CLOSE SESSION MANUALLY'}
+      {role === 'ADMIN' && <button type="button" className="session-close-button" disabled={!canClose || busy} onClick={closeSession}>
+        {busy ? 'Please wait…' : 'Close Session'}
       </button>}
       {role !== 'ADMIN' && <p className="session-payment-note">Session closing and payment verification require an administrator.</p>}
     </>;
 
-    return <>
-      <div className="session-section-heading"><h3>Session Overview</h3><span>{session.session_status === 'PAYMENT_REQUESTED' || session.final_bill_requested_at ? 'Billing' : formatStatus(session.session_status)}</span></div>
-      <div className="session-overview-meta">
-        <span>Session #{session.session_id}</span>
-        <span>Started {formatDateTime(session.started_at)}</span>
-        <b>Live duration · {formatDuration(session.session_duration_minutes)}</b>
-        {session.customer_name && <span>Customer · {session.customer_name}{session.customer_mobile ? ` · ${session.customer_mobile}` : ''}</span>}
-      </div>
-      <div className="session-overview-metrics">
-        <article><span>Total orders</span><b>{sessionOrders.length}</b></article>
-        <article><span>Served</span><b>{statusCounts.served}</b></article>
-        <article><span>Preparing</span><b>{statusCounts.preparing}</b></article>
-        <article><span>Pending orders</span><b>{statusCounts.pending}</b></article>
-        <article><span>Cancelled</span><b>{statusCounts.cancelled}</b></article>
-        <article><span>Total bill</span><b>{money(session.grand_total)}</b></article>
-        <article><span>Paid amount</span><b>{money(session.paid_amount)}</b></article>
-        <article><span>Pending payment</span><b>{money(pendingPaymentTotal)}</b></article>
-        <article><span>Outstanding</span><b>{money(outstanding)}</b></article>
-      </div>
-      {role === 'ADMIN' && <button type="button" className="session-close-button session-overview-close-button"
-        disabled={busy || sessionLoading} onClick={closeSession}>
-        {busy ? 'Please wait…' : 'CLOSE SESSION MANUALLY'}
-      </button>}
-      <div className="session-payment-breakdown compact">
-        <div><span>Cash received</span><b>{money(verifiedByMethod.CASH)}</b></div>
-        <div><span>UPI verified</span><b>{money(verifiedByMethod.UPI)}</b></div>
-      </div>
-      <div className="session-overview-list">
-        <div className="session-section-heading"><h3>Recent Orders</h3><button type="button" onClick={() => setPanelView('orders')}>View All Orders ›</button></div>
-        {sessionOrders.slice(-3).reverse().map(order => (
-          <article className="session-overview-order-card" key={order.id}>
-            <div className="session-overview-order-heading">
-              <span><b>#{order.order_number || order.slip_no}</b><small>{formatDateTime(order.created_at)}</small></span>
-              <span><strong>{money(order.total)}</strong><i className={`session-status-chip ${String(order.status).toLowerCase()}`}>{formatStatus(order.status)}</i></span>
-            </div>
-            <ul>{order.items.map((item, index) => (
-              <li key={`${order.id}-${index}`}><span>{item.quantity} × {item.item_name}</span><b>{money(item.line_total)}</b></li>
-            ))}</ul>
-            <div className="session-overview-order-actions">
-              {renderOrderActions(order)}
-              <button type="button" onClick={() => {setExpandedOrderId(order.id); setPanelView('orders');}}>View Full Order</button>
-            </div>
-          </article>
-        ))}
-        {!sessionOrders.length && <p className="session-empty">No orders belong to this active session.</p>}
-      </div>
-      <section className="session-overview-payment-section" ref={overviewPaymentsRef}>
-        <div className="session-section-heading"><h3>Payment Details</h3><button type="button" onClick={() => setPanelView('payments')}>Payment History ›</button></div>
-        {zeroAmountEligible && <div className="zero-amount-notice" role="status">
-          <strong>₹0 – No Payment Required</strong>
-          <span>Session can be closed without payment verification.</span>
-        </div>}
-        <div className="session-payment-breakdown compact">
-          <div><span>Cash received</span><b>{money(verifiedByMethod.CASH)}</b></div>
-          <div><span>UPI verified</span><b>{money(verifiedByMethod.UPI)}</b></div>
-          <div><span>Pending payments</span><b>{money(pendingPaymentTotal)}</b></div>
-          <div><span>Outstanding</span><b>{money(outstanding)}</b></div>
-        </div>
-        {renderPaymentTransactions()}
-      </section>
-      <section className="session-overview-quick-actions">
-        <div className="session-section-heading"><h3>Quick Actions</h3></div>
-        <div className="session-overview-action-grid">
-          <button type="button" disabled={!newOrderCount || busy} onClick={acceptPendingOrders}>Accept Pending Orders ({newOrderCount})</button>
-          <button type="button" onClick={() => setPanelView('orders')}>Manage Orders</button>
-          <button type="button" disabled={busy} onClick={focusOverviewPayments}>Verify Pending Payments</button>
-          <button type="button" onClick={() => setPanelView('bill')}>View Complete Bill</button>
-          <button type="button" disabled={busy} onClick={printBill}>Print Bill</button>
-          <button type="button" disabled={busy} onClick={printBill}>Download Bill PDF</button>
-          <button type="button" disabled={!selectedTable || busy} onClick={() => selectedTable && showQr(selectedTable)}>Generate QR Poster</button>
-          {canRequestBill && <button type="button" disabled={busy} onClick={requestFinalBill}>Request Final Bill</button>}
-        </div>
-        {session.closure_readiness?.reasons?.length > 0 && (
-          <div className="session-closure-reasons"><b>Session closure requirements</b><ul>{session.closure_readiness.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></div>
-        )}
-        {role !== 'ADMIN' && <p className="session-payment-note">Session closing and payment verification require an administrator.</p>}
-      </section>
-    </>;
+    return renderAcceptedOrdersOverview();
   };
 
   return (
     <div className="tables-page tables-management-page">
-      <div className="tables-page-heading">
-        <div><h1>Tables &amp; QR Management</h1><p>Manage tables, sessions and QR codes efficiently.</p></div>
-        <div className="tables-date"><span>▣</span>{new Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric'}).format(new Date())}</div>
+      <div className="tables-global-topbar">
+        <label className="table-search tables-global-search"><span>⌕</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search table... (e.g. T01)"/></label>
+        <Link to="/orders" className="tables-live-orders-pill">Live Orders</Link>
+        <div className="tables-admin-avatar" aria-label="Admin account">{role === 'ADMIN' ? 'A' : 'M'}</div>
       </div>
-
-      <div className="table-summary">
-        <article className="table-stat total"><span>▤</span><div><strong>{counts.total}</strong><small>Total Tables</small></div></article>
-        <article className="table-stat occupied"><span>▤</span><div><strong>{counts.occupied}</strong><small>Occupied</small></div></article>
-        <article className="table-stat available"><span>▤</span><div><strong>{counts.available}</strong><small>Available</small></div></article>
-        <article className="table-stat billing"><span>▣</span><div><strong>{counts.billing}</strong><small>Billing</small></div></article>
-        <div className="tables-brand-banner"><div><b>The Elevene 11 Cafe</b><span>Eat Good · Feel Good</span></div><img src="/logo.png" alt="The Elevene 11 Cafe logo"/></div>
-      </div>
-
-      <div className="tables-toolbar">
-        <label className="table-search"><span>⌕</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search table... (e.g. T01)"/></label>
-        <div className="table-status-filters" role="group" aria-label="Filter tables by status">
-          {['All', 'Available', 'Occupied', 'Billing'].map(filter => (
-            <button type="button" key={filter} className={statusFilter === filter ? 'active' : ''}
-              aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}>{filter}</button>
-          ))}
+      <div className="tables-page-top">
+        <div className="tables-page-heading">
+          <div><h1>Tables &amp; QR Management</h1><p>Monitor tables, manage orders and track real-time activity.</p></div>
+          <div className="tables-date"><span>▣</span>{new Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric'}).format(new Date())}</div>
         </div>
-        <button type="button" className="primary add-table-button" onClick={() => setShowAdd(value => !value)}>＋ Add Table</button>
-        <button type="button" className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button>
-        <button type="button" className="toolbar-button" onClick={printQr}>▣ Print QR</button>
+        <div className="tables-toolbar">
+          <div className="table-status-filters" role="group" aria-label="Filter tables by status">
+            {['All', 'Available', 'Occupied', 'Billing'].map(filter => (
+              <button type="button" key={filter} className={statusFilter === filter ? 'active' : ''}
+                aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}>{filter}</button>
+            ))}
+          </div>
+          <button type="button" className="primary add-table-button" onClick={() => setShowAdd(value => !value)}>＋ Add Table</button>
+          <button type="button" className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button>
+          <button type="button" className="toolbar-button" onClick={printQr}>▣ Print QR</button>
+        </div>
       </div>
 
       {showAdd && <form className="table-create-form" onSubmit={addTable}>
@@ -913,65 +1156,48 @@ function TablesManagement({api, role}) {
 
       <div className="tables-layout combined-layout">
         <section className="floor-plan-panel">
-          <div className="tables-panel-heading">
-            <div><h2>Floor Plan Preview</h2><small>Indoor and Outdoor tables · {filteredTables.length} shown</small></div>
+          <div className="floor-plan-header">
+            <span className="floor-plan-header-icon" aria-hidden="true">▦</span>
+            <div><h2>Floor Plan Preview</h2><small>Indoor and Outdoor tables · Live status</small></div>
+            <span className="floor-live-update"><i/>Live Updates <b>↻</b></span>
           </div>
           <div className="combined-floor-plans">
             {['INDOOR', 'OUTDOOR'].map(areaName => {
               const areaTables = tablesByArea(areaName);
               const areaLabel = areaName === 'INDOOR' ? 'Indoor' : 'Outdoor';
               return <section className={`floor-area-section ${areaName.toLowerCase()}`} key={areaName}>
-                <div className="floor-area-heading"><h3>{areaLabel} Floor</h3><span>{areaTables.length} {areaTables.length === 1 ? 'table' : 'tables'}</span></div>
+                <div className="floor-area-heading"><h3><span aria-hidden="true">{areaName === 'INDOOR' ? '⌂' : '♧'}</span>{areaLabel} Floor</h3><span>{areaTables.length} {areaTables.length === 1 ? 'table' : 'tables'}</span></div>
                 <div className="floor-map">
-                  <div className="floor-counter"><span>THE ELEVEN 11 CAFE · {areaLabel.toUpperCase()}</span><i>☕　☕　☕</i></div>
                   <div className="floor-tables">
                     {tableLoading ? <p className="empty-floor-area">Loading tables…</p> : areaTables.length ? areaTables.map(table => (
-                      <button type="button" key={table.id} className={`floor-table ${tableStatus(table).toLowerCase()} ${selectedId === table.id ? 'selected' : ''}`} onClick={() => selectTable(table)}>
-                        <span>▤</span><b>{table.table_name}</b><small>{tableStatus(table)}</small>
-                      </button>
+                      <div role="button" tabIndex={0} key={table.id} className={`floor-table ${tableStatus(table).toLowerCase()} ${selectedId === table.id ? 'selected' : ''}`}
+                        onClick={() => selectTable(table)} onKeyDown={event=>{
+                          if(event.key==='Enter'||event.key===' '){event.preventDefault();selectTable(table);}
+                        }}>
+                        <div className="floor-table-top">
+                          <span className="floor-table-icon">▤</span>
+                          <b>{table.table_name}</b>
+                          {renderTableActionMenu(table)}
+                        </div>
+                        <small>{floorStatusLabel(table)}</small>
+                        <div className="floor-table-metrics">
+                          <span><i>▤</i><b>{Number(table.order_count||0)}</b><small>Orders</small></span>
+                          <span><i>◷</i><b>{table.session_id ? tableSessionDuration(table) : '0'}</b><small>Session</small></span>
+                          <span><i>₹</i><b>{table.session_id ? money(table.grand_total) : '₹0'}</b><small>Bill</small></span>
+                        </div>
+                      </div>
                     )) : <p className="empty-floor-area">{search || statusFilter !== 'All' ? 'No matching tables in this floor.' : `No ${areaLabel.toLowerCase()} tables yet.`}</p>}
                   </div>
-                  <div className="floor-entry">↧　ENTRY</div>
                 </div>
               </section>;
             })}
           </div>
-          <div className="floor-legend"><span><i className="available-dot"/>Available</span><span><i className="occupied-dot"/>Occupied</span><span><i className="billing-dot"/>Billing</span></div>
+          <div className="floor-plan-footer"><button type="button" className="primary" onClick={() => setShowAdd(true)}>＋ Add Table</button></div>
+          <div className="floor-legend"><span><i className="available-dot"/>Available</span><span><i className="pending-dot"/>New request</span><span><i className="occupied-dot"/>Accepted / preparing</span><span><i className="billing-dot"/>Billing</span></div>
         </section>
 
-        <section className="all-tables-panel">
-          <div className="tables-panel-heading"><div><h2>All Tables ({filteredTables.length})</h2><small>{search ? `Search results for “${search}”` : 'Select a table to view its active session.'}</small></div><button type="button" className="text-action" onClick={() => setSearch('')}>View All ›</button></div>
-          {tableLoading ? <p className="empty-tables">Loading tables…</p> : filteredTables.length ? (
-            <div className="managed-table-grid">
-              {filteredTables.map(table => {
-                const status = tableStatus(table);
-                return <article className={`managed-table-card ${status.toLowerCase()} ${selectedId === table.id ? 'selected' : ''}`} key={table.id}
-                  onClick={() => selectTable(table)}>
-                  <div className="managed-table-top">
-                    <div className={`table-thumb ${status.toLowerCase()}`}><span>▤</span><small>TABLE QR</small></div>
-                    <div className="managed-table-info">
-                      <div className="managed-table-name"><b>{table.table_name}</b><span className={`table-status ${status.toLowerCase()}`}><i/> {status}</span></div>
-                      <small>{String(table.area || 'INDOOR').toUpperCase() === 'OUTDOOR' ? 'Outdoor' : 'Indoor'} · {table.session_id ? status === 'Billing' ? 'Final bill requested' : 'Session active' : 'Ready for customers'}</small>
-                    </div>
-                  </div>
-                  <div className="managed-table-live-meta">
-                    <span>{table.session_id ? `Duration · ${tableSessionDuration(table)}` : 'No active session'}</span>
-                    <b>{table.session_id ? money(table.grand_total) : '—'}</b>
-                    {table.session_id && <small>Last activity · {formatDateTime(table.last_activity_at)}</small>}
-                    {Number(table.pending_payment_count) > 0
-                      && <small className="managed-table-pending-count">{table.pending_payment_count} pending payment{Number(table.pending_payment_count) === 1 ? '' : 's'}</small>}
-                  </div>
-                  <div className="managed-table-actions">
-                    <button type="button" className="primary">◉ View Details</button>
-                    <button type="button" className="qr-action" aria-label={`Generate or view ${table.table_name} QR poster`} onClick={event => {event.stopPropagation(); showQr(table);}}>▦</button>
-                  </div>
-                </article>;
-              })}
-            </div>
-          ) : <p className="empty-tables">{search ? 'No matching tables.' : 'No tables created yet. Add a table to generate its QR code.'}</p>}
-        </section>
-
-        <aside className="active-session-panel session-management-panel">
+        <aside className={`active-session-panel session-management-panel ${mobilePanelOpen ? 'mobile-panel-open' : ''}`}>
+          <button type="button" className="mobile-panel-back" onClick={() => setMobilePanelOpen(false)}>‹ Back to tables</button>
           {selectedTable ? <>
             <div className="active-session-heading">
               <b>{selectedTable.table_name}</b>
@@ -982,15 +1208,7 @@ function TablesManagement({api, role}) {
             {session ? <>
               <div className="session-header-details">
                 <span>Session #{session.session_id} · {formatDuration(session.session_duration_minutes)}</span>
-                <small>Started {formatDateTime(session.started_at)} · Last activity {formatDateTime(session.last_activity_at)}</small>
-                <small>{sessionOrders.length} orders · {sessionPendingPaymentCount} pending payments · {money(session.grand_total)}</small>
-                {session.inactivity_warning && <p className="session-inactivity-warning" role="status">
-                  No activity for {formatDuration(session.inactive_minutes)}. This is a warning only; sessions are never closed automatically.
-                </p>}
-                {role === 'ADMIN' && <button type="button" className="session-extend-button"
-                  disabled={busy || sessionLoading} onClick={extendSession}>
-                  {busy ? 'Please wait…' : 'Extend Session'}
-                </button>}
+                <small>Started {formatDateTime(session.started_at)} · {sessionOrders.length} orders · {money(session.grand_total)}</small>
               </div>
               <nav className="session-panel-tabs" aria-label="Session management sections">
                 {[
@@ -1040,38 +1258,51 @@ function TablesManagement({api, role}) {
         </section>
       </div>
 
-      {closeDialogOpen && closeDialogSession && <div className="session-close-overlay" role="presentation"
-        onMouseDown={event => {if (event.target === event.currentTarget && !busy) setCloseDialogOpen(false);}}>
-        <section className="session-close-dialog" role="dialog" aria-modal="true" aria-labelledby="session-close-title">
-          <header>
-            <div><small>ADMIN ACTION</small><h2 id="session-close-title">Close Table Session</h2></div>
-            <button type="button" aria-label="Cancel session closure" disabled={busy} onClick={() => setCloseDialogOpen(false)}>×</button>
-          </header>
-          <p>Review the latest totals before closing. Closing this session preserves its orders, payments and ledger history.</p>
-          <dl>
-            <div><dt>Table</dt><dd>{closeDialogSession.table_name}</dd></div>
-            <div><dt>Session ID</dt><dd>#{closeDialogSession.session_id}</dd></div>
-            <div><dt>Total orders</dt><dd>{Number(closeDialogSession.total_orders || closeDialogSession.orders?.length || 0)}</dd></div>
-            <div><dt>Final bill</dt><dd>{money(closeDialogSession.grand_total)}</dd></div>
-            <div><dt>Cash received</dt><dd>{money(closeDialogSession.cash_received)}</dd></div>
-            <div><dt>Verified UPI</dt><dd>{money(closeDialogSession.upi_verified)}</dd></div>
-            <div className="session-close-outstanding"><dt>Outstanding</dt><dd>{money(closeDialogSession.closure_readiness?.outstandingBalance ?? closeDialogSession.amount_due)}</dd></div>
-          </dl>
-          {closeDialogSession.closure_readiness?.reasons?.length > 0 && <div className="session-closure-reasons" role="alert">
-            <b>Closure blocked until these are resolved</b>
-            <ul>{closeDialogSession.closure_readiness.reasons.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
-          </div>}
-          {closeError && <p className="error" role="alert">{closeError}</p>}
-          <label className="session-close-confirm">
-            <input type="checkbox" checked={closeConfirmed} onChange={event => setCloseConfirmed(event.target.checked)}/>
-            <span>I confirm that this is the correct table session and want to close it.</span>
-          </label>
-          <footer>
-            <button type="button" disabled={busy} onClick={() => setCloseDialogOpen(false)}>Cancel</button>
-            <button type="button" className="primary" disabled={!closeConfirmed || !closeDialogSession.closure_readiness?.eligible || busy}
-              onClick={confirmSessionClose}>{busy ? 'Closing…' : 'Confirm & Close Session'}</button>
-          </footer>
+      {editingTable&&!tableNameEditInline&&<div className="modal table-management-modal" role="dialog" aria-modal="true" aria-labelledby="edit-table-title">
+        <form className="modal-card table-management-form" onSubmit={saveTableName}>
+          <button type="button" className="close" disabled={busy} onClick={()=>{setEditingTable(null);setTableNameEditInline(false);}} aria-label="Close edit table dialog">✕</button>
+          <h3 id="edit-table-title">Edit Table Name</h3>
+          <p>Internal table ID and permanent QR destination will stay unchanged.</p>
+          <label>Table name<input autoFocus required maxLength={60} value={editedTableName} onChange={event=>setEditedTableName(event.target.value)}/></label>
+          {error&&<p className="error" role="alert">{error}</p>}
+          <div className="table-management-modal-actions">
+            <button type="button" className="secondary" disabled={busy} onClick={()=>{setEditingTable(null);setTableNameEditInline(false);}}>Cancel</button>
+            <button type="submit" className="primary" disabled={busy}>{busy?'Saving…':'Save Name'}</button>
+          </div>
+        </form>
+      </div>}
+      {deleteTarget&&<div className="modal table-management-modal" role="dialog" aria-modal="true" aria-labelledby="archive-table-title">
+        <section className="modal-card table-management-form">
+          <button type="button" className="close" disabled={busy} onClick={()=>setDeleteTarget(null)} aria-label="Close archive table dialog">✕</button>
+          <h3 id="archive-table-title">Archive {deleteTarget.table_name}?</h3>
+          <p>Only a settled table with no active session, unresolved order, pending payment, or outstanding balance can be archived. Historical sessions, bills, payments and the QR record are preserved.</p>
+          {error&&<p className="error" role="alert">{error}</p>}
+          <div className="table-management-modal-actions">
+            <button type="button" className="secondary" disabled={busy} onClick={()=>setDeleteTarget(null)}>Keep Table</button>
+            <button type="button" className="table-archive-confirm" disabled={busy} onClick={archiveTable}>{busy?'Archiving…':'Archive Table'}</button>
+          </div>
         </section>
+      </div>}
+
+      {closeConfirm && session && <div className="modal" role="dialog" aria-modal="true" aria-labelledby="close-session-title">
+        <div className="modal-card">
+          <button type="button" className="close" onClick={() => setCloseConfirm(false)} aria-label="Cancel session close">✕</button>
+          <h3 id="close-session-title">Confirm &amp; Close Session</h3>
+          <p>{session.table_name} · Session #{session.session_id}</p>
+          <div className="session-close-summary">
+            <span>Total orders <b>{sessionOrders.length}</b></span>
+            <span>Final bill <b>{money(session.grand_total)}</b></span>
+            <span>Paid <b>{money(session.paid_amount)}</b></span>
+            <span>Outstanding <b>{money(outstanding)}</b></span>
+          </div>
+          {zeroAmountEligible && <p className="session-zero-message">₹0 - No Payment Required</p>}
+          <div className="qr-modal-actions">
+            <button type="button" className="secondary" disabled={busy} onClick={() => setCloseConfirm(false)}>Cancel</button>
+            <button type="button" className="primary" disabled={busy} onClick={confirmCloseSession}>
+              {busy ? 'Closing…' : 'Confirm &amp; Close Session'}
+            </button>
+          </div>
+        </div>
       </div>}
 
       {qr && <div className="modal qr-modal" role="dialog" aria-modal="true" aria-label="Table QR code">
@@ -1081,6 +1312,7 @@ function TablesManagement({api, role}) {
           <p>Scan to open the menu for this table.</p>
           <img className="qr" src={qr.image} alt={`QR code for ${selectedTable?.table_name || 'table'}`}/>
           <p className="qr-url">{qr.url}</p>
+          <p className="qr-url">VISIT OUR WEBSITE · https://the11.cafe/</p>
           <div className="qr-modal-actions">
             <button type="button" className="primary" onClick={async () => {
               const table = tables.find(item => item.id === qr.tableId);
@@ -1091,7 +1323,8 @@ function TablesManagement({api, role}) {
               } catch (requestError) {
                 setError(requestError.message);
               }
-            }}>Download Poster</button>
+            }}>Download PNG Poster</button>
+            <button type="button" className="secondary" onClick={downloadPosterPdf}>Download PDF</button>
             <button type="button" className="secondary" onClick={downloadQr}>Download QR Code</button>
           </div>
         </div>

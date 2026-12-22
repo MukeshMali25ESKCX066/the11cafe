@@ -37,6 +37,7 @@ test('history filters validate pagination and status values', () => {
   });
   assert.equal(utils.readPage('3'), 3);
   assert.equal(utils.readPageSize(undefined), 25);
+  assert.equal(utils.readFilters({payment_status: 'no_payment_required'}).paymentStatus, 'NO_PAYMENT_REQUIRED');
   assert.throws(() => utils.readPage('0'), /positive whole number/);
   assert.throws(() => utils.readPageSize('101'), /from 1 to 100/);
   assert.throws(() => utils.readFilters({status: 'UNKNOWN'}), /Invalid order status/);
