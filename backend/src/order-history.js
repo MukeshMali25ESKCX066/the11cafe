@@ -246,7 +246,7 @@ async function getDailyAnalytics(pool, cafeId, range) {
        FROM order_items GROUP BY order_id
      ) items ON items.order_id=o.id
      WHERE t.cafe_id=?${orderRange.sql}
-     GROUP BY DATE(CONVERT_TZ(o.created_at,@@session.time_zone,'+05:30'))`,
+     GROUP BY DATE_FORMAT(CONVERT_TZ(o.created_at,@@session.time_zone,'+05:30'),'%Y-%m-%d')`,
     [cafeId, ...orderRange.values]
   );
   const [paymentRows] = await pool.query(
@@ -257,7 +257,7 @@ async function getDailyAnalytics(pool, cafeId, range) {
       COUNT(IF(p.method IN ('CASH','UPI') AND p.amount>0,1,NULL)) verified_payments
      FROM payments p
      WHERE p.cafe_id=? AND p.payment_type IN ('ORDER','SESSION') AND p.verified_at IS NOT NULL AND p.amount>0${paymentRange.sql}
-     GROUP BY DATE(CONVERT_TZ(p.verified_at,@@session.time_zone,'+05:30'))`,
+     GROUP BY DATE_FORMAT(CONVERT_TZ(p.verified_at,@@session.time_zone,'+05:30'),'%Y-%m-%d')`,
     [cafeId, ...paymentRange.values]
   );
   const [requestRows] = await pool.query(
@@ -267,7 +267,7 @@ async function getDailyAnalytics(pool, cafeId, range) {
       SUM(r.status='REJECTED') rejected_payments
      FROM order_payment_requests r
      WHERE r.cafe_id=?${requestRange.sql}
-     GROUP BY DATE(CONVERT_TZ(r.requested_at,@@session.time_zone,'+05:30'))`,
+     GROUP BY DATE_FORMAT(CONVERT_TZ(r.requested_at,@@session.time_zone,'+05:30'),'%Y-%m-%d')`,
     [cafeId, ...requestRange.values]
   );
   return mergeDailyRows(orderRows, paymentRows, requestRows);
