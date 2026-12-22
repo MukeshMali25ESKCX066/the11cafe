@@ -1233,7 +1233,12 @@ function Customer(){
  }
  async function refreshCheckout(){await refreshSession()}
  function openTracking(id){navigate(`/customer/${token}/orders/${id}`);window.scrollTo({top:0,behavior:'smooth'})}
- if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed. Customer access to its orders and bill has ended.</p><CustomerFeedbackStep api={api} token={token} sessionCode={endedSessionCode.current||sessionStorage.getItem(`e11_customer_session_${token}`)||''} clientToken={clientToken} trigger="AFTER_SESSION_CLOSURE"/><div className="visit-again"><h3>Want to order again?</h3><p className="muted">If you are still at the cafe, scan the table QR again to start a fresh session.</p><button className="secondary visit-button" onClick={()=>{sessionStorage.removeItem(`e11_customer_session_${token}`);window.location.reload()}}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
+ function startNewVisit(){
+  sessionStorage.removeItem(`e11_customer_session_${token}`);
+  sessionStorage.removeItem('e11_customer_device');
+  window.location.assign(`/customer/${token}`);
+ }
+ if(closed)return <main className="customer"><img src="/logo.png" className="customer-logo" alt="The Elevene 11 Cafe"/><div className="panel"><h1>Thank you for visiting!</h1><p>Your table session has been closed. Customer access to its orders and bill has ended.</p><CustomerFeedbackStep api={api} token={token} sessionCode={endedSessionCode.current||sessionStorage.getItem(`e11_customer_session_${token}`)||''} clientToken={clientToken} trigger="AFTER_SESSION_CLOSURE"/><div className="visit-again"><h3>Want to order again?</h3><p className="muted">Tap below to return to the menu and start a fresh order.</p><button className="secondary visit-button" onClick={startNewVisit}>↻ Order Again / Visit Again</button></div><p className="muted">We hope to see you again soon.</p></div></main>;
  if(!data)return <main className="customer"><img src="/logo.png" className="customer-logo"/><p>{message||'Loading menu…'}</p></main>;
  if(acceptedOrder)return <CustomerAcceptedOrder order={acceptedOrder} onBack={dismiss=>finishOrderConfirmation(acceptedOrder.id,dismiss)}/>;
  return <main className="customer customer-ordering">

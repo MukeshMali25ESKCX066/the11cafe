@@ -53,3 +53,4 @@
 .dashboard-error-boundary p{max-width:520px;color:#627d74}
 .overview-loading{margin:0 0 12px;padding:10px 12px;border:1px solid #e4eee9;border-radius:10px;background:#fff;color:#627d74;font-size:13px}
 .route-loading{min-height:180px;display:grid;place-items:center;color:#6b8277;font-size:14px}
+.shell>.mobile-sidebar-toggle,.shell>.sidebar-overlay,.shell>aside>.sidebar-close{display:none}
