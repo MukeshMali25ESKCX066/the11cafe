@@ -22,10 +22,45 @@ export const pages = Object.freeze({
     description: 'Find The Elevene 11 Cafe, get in touch, and plan your visit.',
     section: 'contact',
   },
+  '/contact-us': {
+    title: 'Contact Us | The Elevene 11 Cafe',
+    description: 'Contact The Elevene 11 Cafe for order support, payment questions, menu enquiries and customer feedback.',
+    section: 'contact-us',
+  },
   '/offers': {
     title: 'Offers | The Elevene 11 Cafe',
     description: 'Latest deals and offers at The Elevene 11 Cafe. Great coffee and food for less.',
     section: 'menu',
+  },
+  '/privacy-policy': {
+    title: 'Privacy Policy | The Elevene 11 Cafe',
+    description: 'Learn how The Elevene 11 Cafe collects, uses, stores and protects customer information.',
+    section: 'privacy-policy',
+    robots: 'noindex,follow',
+  },
+  '/terms-and-conditions': {
+    title: 'Terms & Conditions | The Elevene 11 Cafe',
+    description: 'Read the terms for using The Elevene 11 Cafe website, menu, ordering and payment services.',
+    section: 'terms-and-conditions',
+    robots: 'noindex,follow',
+  },
+  '/disclaimer': {
+    title: 'Disclaimer | The Elevene 11 Cafe',
+    description: 'Important information about menu images, availability, allergens, prices, payments and website services.',
+    section: 'disclaimer',
+    robots: 'noindex,follow',
+  },
+  '/cancellation-and-refund-policy': {
+    title: 'Cancellation & Refund Policy | The Elevene 11 Cafe',
+    description: 'Review The Elevene 11 Cafe order cancellation, payment review and refund guidance.',
+    section: 'cancellation-and-refund-policy',
+    robots: 'noindex,follow',
+  },
+  '/cookie-policy': {
+    title: 'Cookie Policy | The Elevene 11 Cafe',
+    description: 'Find out how The Elevene 11 Cafe uses cookies and similar technologies on its website.',
+    section: 'cookie-policy',
+    robots: 'noindex,follow',
   },
 });
 
@@ -65,6 +100,7 @@ export function metaTags(path) {
   const values = {
     title: page.title,
     description: page.description,
+    robots: page.robots || 'index,follow,max-image-preview:large',
     canonical,
     image: SOCIAL_IMAGE,
     imageAlt: `${SITE_NAME} social preview`,
@@ -76,7 +112,7 @@ export function metaTags(path) {
   return [
     `<title>${escapeHtml(values.title)}</title>`,
     tag('description', values.description),
-    '<meta name="robots" content="index,follow,max-image-preview:large">',
+    tag('robots', values.robots),
     tag('theme-color', '#0f5c4d'),
     `<link rel="canonical" href="${escapeHtml(values.canonical)}">`,
     '<link rel="icon" href="https://the11.cafe/favicon.ico" sizes="any">',
@@ -125,7 +161,7 @@ export function robotsTxt() {
 }
 
 export function sitemapXml() {
-  const urls = publicPagePaths.map((path) => (
+  const urls = publicPagePaths.filter((path) => pages[path].robots !== 'noindex,follow').map((path) => (
     `  <url><loc>${escapeHtml(`${SITE_URL}${path}`)}</loc></url>`
   ));
   return [

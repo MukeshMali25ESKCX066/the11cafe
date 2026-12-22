@@ -15,96 +15,12 @@ import {
 } from "lucide-react";
 
 import "../styles/Footer.css";
+import { cafeContactDetails, publicFooterGroups } from "../../../src/public-footer-data.js";
 
 gsap.registerPlugin(ScrollTrigger, useGSAP);
 
-// ==========================================
-// QUICK LINKS
-// ==========================================
-
-const quickLinks = [
-
-  {
-    name: "Home",
-    link: "#home",
-  },
-
-  {
-    name: "Our Menu",
-    link: "#menu",
-  },
-
-  {
-    name: "About Us",
-    link: "#about",
-  },
-
-  {
-    name: "Gallery",
-    link: "#gallery",
-  },
-
-  {
-    name: "Guest Reviews",
-    link: "#reviews",
-  },
-
-  {
-    name: "Contact Us",
-    link: "#contact",
-  },
-
-];
-
-// ==========================================
-// FOOD SECTION LINKS
-// ==========================================
-
-const foodLinks = [
-
-  {
-    name: "Tandoori Chai",
-    link: "#home",
-  },
-
-  {
-    name: "Cold Coffee",
-    link: "#coffee",
-  },
-
-  {
-    name: "Cheese Burger",
-    link: "#burger",
-  },
-
-  {
-    name: "Special Pizza",
-    link: "#pizza",
-  },
-
-  {
-    name: "Full Menu",
-    link: "#menu",
-  },
-
-];
-
-// ==========================================
-// CAFE DETAILS
-// ==========================================
-
-const cafeDetails = {
-
-  name: "The Eleven 11 Cafe",
-
-  phone: "+919256468048",
-
-  displayPhone: "+91 92564 68048",
-
-  location:
-    "https://maps.app.goo.gl/zzc7hzg2JUAznaf96",
-
-};
+const { quickLinks, legalLinks, supportLinks } = publicFooterGroups;
+const cafeDetails = cafeContactDetails;
 
 // ==========================================
 // FOOTER COMPONENT
@@ -113,6 +29,9 @@ const cafeDetails = {
 function Footer() {
 
   const footerRef = useRef(null);
+  const isPolicyPage = Boolean(
+    new URLSearchParams(window.location.search).get("policy")
+  );
 
   const currentYear =
     new Date().getFullYear();
@@ -354,7 +273,7 @@ function Footer() {
 
             <span className="footer-top-label">
 
-              THE ELEVEN 11 CAFE
+              THE ELEVENE 11 CAFE · EAT · SIP · ENJOY
 
             </span>
 
@@ -371,7 +290,8 @@ function Footer() {
           {/* Back To Top */}
 
           <a
-            href="#home"
+            href={isPolicyPage ? "/" : "#home"}
+            target={isPolicyPage ? "_top" : undefined}
             className="footer-back-top"
             aria-label="Back to top"
             title="Back to top"
@@ -409,23 +329,19 @@ function Footer() {
           <div className="footer-column footer-brand">
 
             <a
-              href="#home"
+              href={isPolicyPage ? "/" : "#home"}
+              target={isPolicyPage ? "_top" : undefined}
               className="footer-logo"
-              aria-label="The Eleven 11 Cafe Home"
+              aria-label="The Elevene 11 Cafe Home"
             >
 
               <div className="footer-logo-icon">
-
-                <span>11</span>
-
-                <div className="footer-logo-dot">
-                </div>
-
+                <img src="/logo.png" alt="" />
               </div>
 
               <div className="footer-logo-content">
 
-                <h3>The Eleven</h3>
+                <h3>The Elevene</h3>
 
                 <span>11 CAFE</span>
 
@@ -433,17 +349,20 @@ function Footer() {
 
             </a>
 
+            <p className="footer-tagline">Eat • Sip • Enjoy</p>
+
             <p className="footer-description">
 
               From a comforting cup of chai
               to a delicious slice of pizza,
               discover your favourite flavours
-              at The Eleven 11 Cafe.
+              at The Elevene 11 Cafe.
 
             </p>
 
             <a
-              href="#menu"
+              href={isPolicyPage ? "/order" : "#menu"}
+              target={isPolicyPage ? "_top" : undefined}
               className="footer-explore-btn"
             >
 
@@ -476,7 +395,8 @@ function Footer() {
                   <li key={item.name}>
 
                     <a
-                      href={item.link}
+                      href={isPolicyPage ? item.href : item.anchor}
+                      target={isPolicyPage ? "_top" : undefined}
                       className="footer-link"
                     >
 
@@ -498,27 +418,28 @@ function Footer() {
           </div>
 
           {/* ================================
-              COLUMN 3 - FOOD LINKS
+              COLUMN 3 - LEGAL & POLICIES
           ================================ */}
 
           <div className="footer-column">
 
             <h3 className="footer-column-title">
 
-              Our Menu
+              Legal & Policies
 
             </h3>
 
-            <nav aria-label="Featured food sections">
+            <nav aria-label="Legal and policy pages">
 
               <ul className="footer-links">
 
-                {foodLinks.map((item) => (
+                {legalLinks.map((item) => (
 
                   <li key={item.name}>
 
                     <a
-                      href={item.link}
+                      href={item.href}
+                      target="_top"
                       className="footer-link"
                     >
 
@@ -540,7 +461,7 @@ function Footer() {
           </div>
 
           {/* ================================
-              COLUMN 4 - CONTACT
+              COLUMN 4 - CUSTOMER SUPPORT
           ================================ */}
 
           <div
@@ -549,9 +470,26 @@ function Footer() {
 
             <h3 className="footer-column-title">
 
-              Get In Touch
+              Customer Support
 
             </h3>
+
+            <nav aria-label="Customer support links">
+              <ul className="footer-links">
+                {supportLinks.map((item) => (
+                  <li key={item.name}>
+                    <a
+                      href={item.href}
+                      target={item.href.startsWith("/") ? "_top" : undefined}
+                      className="footer-link"
+                    >
+                      <span className="footer-link-dot" />
+                      {item.name}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
 
             {/* Phone Number */}
 
@@ -650,7 +588,7 @@ function Footer() {
 
           <p className="footer-copyright">
 
-            © {currentYear} The Eleven 11 Cafe.
+          © {currentYear} The Elevene 11 Cafe.
             All Rights Reserved.
 
           </p>

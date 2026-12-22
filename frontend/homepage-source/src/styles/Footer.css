@@ -360,6 +360,14 @@
   transition: var(--transition);
 }
 
+.footer-logo-icon img {
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  border-radius: inherit;
+  object-fit: contain;
+}
+
 .footer-logo-icon span {
   font-family: var(--heading-font);
 
@@ -1225,4 +1233,13 @@
     transition: none !important;
   }
 
+}
+
+.footer-tagline {
+  margin: 12px 0 0;
+  color: #a7f3d0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
 }

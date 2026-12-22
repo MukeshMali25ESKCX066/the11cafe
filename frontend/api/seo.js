@@ -33,7 +33,7 @@ export default async function seoHandler(request, response) {
   response.statusCode = 200;
   response.setHeader(
     'X-Robots-Tag',
-    page ? 'index, follow, max-image-preview:large' : 'noindex, nofollow',
+    page ? (page.robots || 'index, follow, max-image-preview:large') : 'noindex, nofollow',
   );
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   response.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');

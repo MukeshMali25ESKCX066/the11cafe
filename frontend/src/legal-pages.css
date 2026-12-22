@@ -1,0 +1,102 @@
+.public-policy-footer {
+  display: grid;
+  gap: 20px;
+  margin-top: 40px;
+  padding: 28px clamp(16px, 4vw, 48px) 18px;
+  background: linear-gradient(135deg, #032d23, #064e3b);
+  color: #fff;
+}
+
+.public-policy-footer-brand {
+  display: grid;
+  gap: 4px;
+}
+
+.public-policy-footer-brand a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  font: 800 17px Manrope, sans-serif;
+  text-decoration: none;
+}
+
+.public-policy-footer-brand a img {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #fff;
+  object-fit: contain;
+}
+
+.public-policy-footer-brand > span {
+  color: #a7f3d0;
+  margin-left: 54px;
+  font-size: 12px;
+}
+
+.public-policy-footer-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  max-width: 1000px;
+}
+
+.public-policy-footer-groups h2 {
+  margin: 0 0 10px;
+  color: #d7f5e7;
+  font: 800 12px Manrope, sans-serif;
+}
+
+.public-policy-footer-groups ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.public-policy-footer-groups a,
+.public-policy-footer-bottom a {
+  color: #eef9f3;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.public-policy-footer-groups a:hover,
+.public-policy-footer-bottom a:hover {
+  color: #a7f3d0;
+  text-decoration: underline;
+}
+
+.public-policy-footer-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid #ffffff3b;
+}
+
+.public-policy-footer-bottom p {
+  margin: 0;
+  color: #c4e3d4;
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .public-policy-footer-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .public-policy-footer-groups {
+    grid-template-columns: 1fr;
+  }
+
+  .public-policy-footer-bottom {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

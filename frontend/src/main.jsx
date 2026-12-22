@@ -8,6 +8,8 @@ import'./cart.css';
 import'./customer.css';
 import './customer-feedback.css';
 import'./admin-pages.css';
+import './legal-pages.css';
+import PublicPolicyFooter from './PublicPolicyFooter.jsx';
 import BillInvoice from './BillInvoice.jsx';
 import PreparationTimer from './PreparationTimer.jsx';
 import {confirmationSecondsRemaining} from './customer-order-experience.js';
@@ -615,7 +617,7 @@ function readSavedCustomerCart(token){
   return{};
  }
 }
-function Customer(){
+function CustomerContent(){
  const{token,orderId}=useParams(),navigate=useNavigate(),location=useLocation();
  const[data,setData]=useState(null),[cart,setCart]=useState(()=>readSavedCustomerCart(token)),[cartQuote,setCartQuote]=useState(null),[cartQuoteError,setCartQuoteError]=useState(''),[message,setMessage]=useState(''),[closed,setClosed]=useState(false),[eligible,setEligible]=useState(false),[cartOpen,setCartOpen]=useState(false),[ordering,setOrdering]=useState(false),[cartError,setCartError]=useState(''),[orderHistory,setOrderHistory]=useState([]),[milestones,setMilestones]=useState({queuePercent:20,almostReadyPercent:80}),[checkoutStep,setCheckoutStep]=useState('CART'),[paymentMethod,setPaymentMethod]=useState(''),[orderPayment,setOrderPayment]=useState(null),[upiReference,setUpiReference]=useState(''),[proofFile,setProofFile]=useState(null),[proofPreviewUrl,setProofPreviewUrl]=useState(''),[upiLaunchMessage,setUpiLaunchMessage]=useState(''),[upiCopied,setUpiCopied]=useState(false),[cancelModal,setCancelModal]=useState(null),[switchMethodDialog,setSwitchMethodDialog]=useState(false),[switchTarget,setSwitchTarget]=useState(''),[selectedCategory,setSelectedCategory]=useState('All'),[couponOpen,setCouponOpen]=useState(false),[couponCode,setCouponCode]=useState(''),[couponMessage,setCouponMessage]=useState('');
  const[cartOwnerToken,setCartOwnerToken]=useState(token);
@@ -1566,6 +1568,7 @@ function Customer(){
   </>)}
  </main>
 }
+function Customer(){return <><CustomerContent/><PublicPolicyFooter/></>}
 function DailyHistory(){
  const today=new Date(),todayValue=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
  const[date,setDate]=useState(todayValue),[report,setReport]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
@@ -1604,6 +1607,73 @@ function DailyHistory(){
  </div>
 }
 
-function CafeHomepage({section='home'}){const sections={menu:'menu',about:'about',contact:'contact',offers:'menu'},titles={home:'The Elevene 11 Cafe | Order Online',menu:'Menu | The Elevene 11 Cafe',about:'About Us | The Elevene 11 Cafe',contact:'Contact | The Elevene 11 Cafe',offers:'Offers | The Elevene 11 Cafe'};useEffect(()=>{const previousTitle=document.title;document.title=titles[section]||titles.home;return()=>{document.title=previousTitle}},[section]);const anchor=sections[section];const source=anchor?`/homepage/index.html#${anchor}`:'/homepage/index.html';return <iframe title="The Eleven 11 Cafe homepage" src={source} allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>}
-function App(){const auth=useAuth();return <BrowserRouter><Routes><Route path="/" element={<CafeHomepage/>}/><Route path="/order" element={<CafeHomepage section="menu"/>}/><Route path="/about" element={<CafeHomepage section="about"/>}/><Route path="/contact" element={<CafeHomepage section="contact"/>}/><Route path="/offers" element={<CafeHomepage section="offers"/>}/><Route path="/login" element={<Login auth={auth}/>}/><Route path="/customer/:token/orders/:orderId" element={<Customer/>}/><Route path="/customer/:token" element={<Customer/>}/><Route path="/survey/:surveyToken" element={<React.Suspense fallback={<main className="public-survey-loading" role="status">Loading feedback form…</main>}><SurveyCustomer api={api}/></React.Suspense>}/><Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes><Route path="/dashboard" element={<Dashboard auth={auth}/>}/><Route path="/tables" element={<TablesManagement api={api} role={auth.user?.role}/>}/><Route path="/menu" element={<MenuAdmin/>}/><Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/><Route path="/orders" element={<Orders/>}/><Route path="/order-history" element={<Navigate to="/analytics" replace/>}/><Route path="/daily-reports" element={<Navigate to="/analytics" replace/>}/><Route path="/analytics" element={<OrderAnalytics api={api}/>}/><Route path="/billing" element={<BillingSessions api={api} role={auth.user?.role}/>}/><Route path="/session-history" element={<BillingSessions api={api} role={auth.user?.role} initialView="history"/>}/><Route path="/customers" element={<CustomerManagement api={api}/>}/><Route path="/history" element={<DailyHistory/>}/><Route path="/surveys/*" element={<SurveyCenter api={api} role={auth.user?.role}/>}/><Route path="/security" element={<Security api={api} auth={auth}/>}/><Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/><Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/><Route path="*" element={<Navigate to="/dashboard"/>}/></Routes></Shell></Protected>}/></Routes></BrowserRouter>}
+function CafeHomepage({section='home'}){
+ const sections={menu:'menu',about:'about',contact:'contact',offers:'menu'};
+ const policySections=new Set([
+  'contact-us','privacy-policy','terms-and-conditions','disclaimer',
+  'cancellation-and-refund-policy','cookie-policy'
+ ]);
+ const titles={
+  home:'The Elevene 11 Cafe | Order Online',
+  menu:'Menu | The Elevene 11 Cafe',
+  about:'About Us | The Elevene 11 Cafe',
+  contact:'Contact | The Elevene 11 Cafe',
+  offers:'Offers | The Elevene 11 Cafe',
+  'contact-us':'Contact Us | The Elevene 11 Cafe',
+  'privacy-policy':'Privacy Policy | The Elevene 11 Cafe',
+  'terms-and-conditions':'Terms & Conditions | The Elevene 11 Cafe',
+  disclaimer:'Disclaimer | The Elevene 11 Cafe',
+  'cancellation-and-refund-policy':'Cancellation & Refund Policy | The Elevene 11 Cafe',
+  'cookie-policy':'Cookie Policy | The Elevene 11 Cafe'
+ };
+ useEffect(()=>{
+  const previousTitle=document.title;
+  document.title=titles[section]||titles.home;
+  return()=>{document.title=previousTitle};
+ },[section]);
+ const anchor=sections[section];
+ const source=policySections.has(section)
+  ?`/homepage/index.html?policy=${encodeURIComponent(section)}`
+  :anchor?`/homepage/index.html#${anchor}`:'/homepage/index.html';
+ return <iframe title={titles[section]||titles.home} src={source} allow="autoplay; fullscreen" style={{display:'block',width:'100%',height:'100vh',minHeight:'100vh',border:0}}/>;
+}
+function App(){
+ const auth=useAuth();
+ return <BrowserRouter><Routes>
+  <Route path="/" element={<CafeHomepage/>}/>
+  <Route path="/order" element={<CafeHomepage section="menu"/>}/>
+  <Route path="/about" element={<CafeHomepage section="about"/>}/>
+  <Route path="/contact" element={<CafeHomepage section="contact"/>}/>
+  <Route path="/contact-us" element={<CafeHomepage section="contact-us"/>}/>
+  <Route path="/offers" element={<CafeHomepage section="offers"/>}/>
+  <Route path="/privacy-policy" element={<CafeHomepage section="privacy-policy"/>}/>
+  <Route path="/terms-and-conditions" element={<CafeHomepage section="terms-and-conditions"/>}/>
+  <Route path="/disclaimer" element={<CafeHomepage section="disclaimer"/>}/>
+  <Route path="/cancellation-and-refund-policy" element={<CafeHomepage section="cancellation-and-refund-policy"/>}/>
+  <Route path="/cookie-policy" element={<CafeHomepage section="cookie-policy"/>}/>
+  <Route path="/login" element={<Login auth={auth}/>}/>
+  <Route path="/customer/:token/orders/:orderId" element={<Customer/>}/>
+  <Route path="/customer/:token" element={<Customer/>}/>
+  <Route path="/survey/:surveyToken" element={<><React.Suspense fallback={<main className="public-survey-loading" role="status">Loading feedback form…</main>}><SurveyCustomer api={api}/></React.Suspense><PublicPolicyFooter/></>}/>
+  <Route path="*" element={<Protected auth={auth}><Shell auth={auth}><Routes>
+   <Route path="/dashboard" element={<Dashboard auth={auth}/>}/>
+   <Route path="/tables" element={<TablesManagement api={api} role={auth.user?.role}/>}/>
+   <Route path="/menu" element={<MenuAdmin/>}/>
+   <Route path="/menu/import" element={<React.Suspense fallback={<p>Loading importer…</p>}><MenuImporter api={api} role={auth.user?.role}/></React.Suspense>}/>
+   <Route path="/orders" element={<Orders/>}/>
+   <Route path="/order-history" element={<Navigate to="/analytics" replace/>}/>
+   <Route path="/daily-reports" element={<Navigate to="/analytics" replace/>}/>
+   <Route path="/analytics" element={<OrderAnalytics api={api}/>}/>
+   <Route path="/billing" element={<BillingSessions api={api} role={auth.user?.role}/>}/>
+   <Route path="/session-history" element={<BillingSessions api={api} role={auth.user?.role} initialView="history"/>}/>
+   <Route path="/customers" element={<CustomerManagement api={api}/>}/>
+   <Route path="/history" element={<DailyHistory/>}/>
+   <Route path="/surveys/*" element={<SurveyCenter api={api} role={auth.user?.role}/>}/>
+   <Route path="/security" element={<Security api={api} auth={auth}/>}/>
+   <Route path="/settings" element={auth.user?.role==='ADMIN'?<PaymentSettings api={api}/>:<Navigate to="/dashboard"/>}/>
+   <Route path="/users" element={auth.user?.role==='ADMIN'?<Users/>:<Navigate to="/dashboard"/>}/>
+   <Route path="*" element={<Navigate to="/dashboard"/>}/>
+  </Routes></Shell></Protected>}/>
+ </Routes></BrowserRouter>;
+}
 createRoot(document.getElementById('root')).render(<DashboardErrorBoundary><App/></DashboardErrorBoundary>);

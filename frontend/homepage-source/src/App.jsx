@@ -32,6 +32,7 @@ const Gallery = lazy(() => import("./components/Gallery"));
 const Reviews = lazy(() => import("./components/Reviews"));
 const Contact = lazy(() => import("./components/Contact"));
 const Footer = lazy(() => import("./components/Footer"));
+const PolicyPage = lazy(() => import("./components/PolicyPage"));
 
 function DeferredSection({ id, children, minHeight = "100svh" }) {
   const sectionRef = useRef(null);
@@ -87,9 +88,11 @@ function DeferredSection({ id, children, minHeight = "100svh" }) {
 
 function App() {
 
+  const policySlug = new URLSearchParams(window.location.search).get("policy");
+
   // Preloader State
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(!policySlug);
 
   // ========================================
   // PRELOADER COMPLETE
@@ -144,6 +147,19 @@ function App() {
     };
 
   }, [isLoading]);
+
+  if (policySlug) {
+    return (
+      <div className="website-wrapper policy-website">
+        <Suspense fallback={<main className="policy-page" role="status">Loading page…</main>}>
+          <PolicyPage slug={policySlug} />
+        </Suspense>
+        <Suspense fallback={<footer className="footer" />}>
+          <Footer />
+        </Suspense>
+      </div>
+    );
+  }
 
   // ========================================
   // MAIN WEBSITE JSX
