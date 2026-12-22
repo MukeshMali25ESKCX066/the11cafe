@@ -789,7 +789,7 @@ CREATE TABLE IF NOT EXISTS invoice_sequences (
  cafe_id INT NOT NULL,
  prefix VARCHAR(20) NOT NULL,
  next_number BIGINT UNSIGNED NOT NULL DEFAULT 1,
- fiscal_year VARCHAR(9) NULL,
+ fiscal_year VARCHAR(9) NOT NULL,
  PRIMARY KEY(cafe_id,prefix,fiscal_year),
  FOREIGN KEY (cafe_id) REFERENCES cafes(id) ON DELETE CASCADE
 );
