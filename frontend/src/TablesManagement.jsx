@@ -400,10 +400,8 @@ function TablesManagement({api, role}) {
         ? qr
         : await api(`/tables/${table.id}/qr`);
       const generatedQr = result.codeImage ? result : await createTableQrImage(result.url);
-      const link = document.createElement('a');
-      link.href = generatedQr.image;
-      link.download = `${table.table_name.replace(/\s+/g, '-').toLowerCase()}-qr.png`;
-      link.click();
+      await generateTablePoster(table, qr?.tableId === table.id ? qr : {...result, ...generatedQr});
+      setMessage(`${table.table_name} QR poster downloaded.`);
       setError('');
     } catch (requestError) {
       setError(requestError.message);
@@ -1139,7 +1137,7 @@ function TablesManagement({api, role}) {
             ))}
           </div>
           <button type="button" className="primary add-table-button" onClick={() => setShowAdd(value => !value)}>＋ Add Table</button>
-          <button type="button" className="toolbar-button" onClick={downloadQr}>⇩ Download QR</button>
+          <button type="button" className="toolbar-button" onClick={downloadQr}>⇩ Download QR Poster</button>
           <button type="button" className="toolbar-button" onClick={printQr}>▣ Print QR</button>
         </div>
       </div>
@@ -1325,7 +1323,7 @@ function TablesManagement({api, role}) {
               }
             }}>Download PNG Poster</button>
             <button type="button" className="secondary" onClick={downloadPosterPdf}>Download PDF</button>
-            <button type="button" className="secondary" onClick={downloadQr}>Download QR Code</button>
+            <button type="button" className="secondary" onClick={downloadQr}>Download QR Poster</button>
           </div>
         </div>
       </div>}
