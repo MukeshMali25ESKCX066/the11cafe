@@ -1,0 +1,24 @@
+.customer-feedback-step{display:grid;gap:12px;margin:20px 0;padding:18px;border:1px solid #dcebe2;border-radius:15px;background:#fbfefc;text-align:left}
+.customer-feedback-step h2{margin:0;color:#103f32;font:800 20px Manrope}
+.customer-feedback-step>p,.customer-feedback-google p{margin:0;color:#657d72;font-size:12px;line-height:1.55}
+.customer-feedback-google{display:grid;justify-items:start;gap:9px}
+.customer-feedback-google small{color:#75877e;font-size:10px;line-height:1.5}
+.customer-feedback-unavailable{padding:10px;border:1px solid #f1dfae;border-radius:9px;background:#fff9e8;color:#815c12!important}
+.customer-feedback-success{padding:11px;border:1px solid #ccebd8;border-radius:9px;background:#effaf3;color:#08794f!important}
+.customer-feedback-form{display:grid;gap:11px}
+.customer-feedback-form fieldset{display:grid;gap:8px;margin:0;padding:11px;border:1px solid #e2ece6;border-radius:10px;background:#fff}
+.customer-feedback-form legend{padding:0 4px;color:#315a49;font-size:12px;font-weight:800}
+.customer-feedback-rating{display:flex;gap:8px}
+.customer-feedback-rating label{display:inline-grid;justify-items:center;cursor:pointer}
+.customer-feedback-rating input{position:absolute;width:1px;height:1px;opacity:0}
+.customer-feedback-rating label>span{color:#b6c2bb;font-size:30px;line-height:1}
+.customer-feedback-rating input:checked+span,.customer-feedback-rating label:has(input:checked)>span{color:#e6ad2e}
+.customer-feedback-rating input:focus-visible+span{outline:2px solid #07875a;outline-offset:2px;border-radius:4px}
+.customer-feedback-choices{display:grid;gap:6px}
+.customer-feedback-choices label{display:flex;align-items:center;gap:7px;color:#526d62;font-size:11px}
+.customer-feedback-choices input{accent-color:#07875a}
+.customer-feedback-form textarea{width:100%;min-height:78px;padding:9px;border:1px solid #dfe9e4;border-radius:8px;font:inherit;font-size:11px;resize:vertical}
+.customer-feedback-form>button{min-height:40px}
+.customer-feedback-form .error{margin:0;font-size:11px}
+.customer-feedback-step .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+@media(max-width:560px){.customer-feedback-step{margin:15px 0;padding:14px}.customer-feedback-step h2{font-size:18px}}

@@ -26,8 +26,6 @@ export default function Security({ api, auth }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [googleReviewUrl, setGoogleReviewUrl] = useState('');
-  const [savingGoogleReviewUrl, setSavingGoogleReviewUrl] = useState(false);
 
   async function loadStatus() {
     try {
@@ -63,31 +61,7 @@ export default function Security({ api, auth }) {
   useEffect(() => {
     loadStatus();
     loadSecurityData();
-    api('/settings/google-review')
-      .then(result => setGoogleReviewUrl(result.url || ''))
-      .catch(requestError => setError(requestError.message));
   }, []);
-
-  async function saveGoogleReviewUrl(event) {
-    event.preventDefault();
-    setSavingGoogleReviewUrl(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await api('/settings/google-review', {
-        method: 'PUT',
-        body: JSON.stringify({ url: googleReviewUrl.trim() })
-      });
-      setGoogleReviewUrl(result.url || '');
-      setMessage(result.url
-        ? 'Google review link saved. It will open after staff verifies payment.'
-        : 'Google review link removed.');
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSavingGoogleReviewUrl(false);
-    }
-  }
 
   function requestSessionLogout(session) {
     setError('');
@@ -272,37 +246,6 @@ export default function Security({ api, auth }) {
         >
           <span />
         </button>
-      </section>
-
-      <section className="security-panel">
-        <div className="security-panel-heading">
-          <div>
-            <h2>Google review link</h2>
-            <p>Customers who placed an order will be sent here after staff verifies their payment.</p>
-          </div>
-        </div>
-        <form className="security-review-form" onSubmit={saveGoogleReviewUrl}>
-          <label htmlFor="google-review-url">Google review URL</label>
-          <input
-            id="google-review-url"
-            type="url"
-            placeholder="https://g.page/r/your-cafe/review"
-            value={googleReviewUrl}
-            onChange={event => setGoogleReviewUrl(event.target.value)}
-            aria-describedby="google-review-help"
-          />
-          <div className="security-review-actions">
-            <button type="submit" className="primary" disabled={savingGoogleReviewUrl}>
-              {savingGoogleReviewUrl ? 'Saving…' : 'Save Google review link'}
-            </button>
-            {googleReviewUrl && (
-              <button type="button" className="secondary" disabled={savingGoogleReviewUrl} onClick={() => setGoogleReviewUrl('')}>
-                Clear
-              </button>
-            )}
-          </div>
-          <small id="google-review-help">Use a Google Maps or Google review link. Saving an empty field removes the current link.</small>
-        </form>
       </section>
 
       <section className="security-panel">

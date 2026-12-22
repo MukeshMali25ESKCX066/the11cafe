@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import BillInvoice from './BillInvoice.jsx';
 import './billing.css';
 
 const apiBaseUrl = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
@@ -27,8 +28,8 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
   useEffect(() => setView(initialView), [initialView]);
 
   async function load() {
-    if (document.visibilityState !== 'visible') return;
-    if (listRequestInFlight.current) return;
+    if (document.visibilityState !== 'visible') return null;
+    if (listRequestInFlight.current) return null;
     listRequestInFlight.current = true;
     try {
       const [nextSessions, nextTables] = await Promise.all([api('/admin/sessions'), api('/tables')]);
@@ -37,8 +38,10 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
       setSelectedId(current => nextSessions.some(session => session.session_id === current)
         ? current : nextSessions[0]?.session_id ?? null);
       setError('');
+      return nextSessions;
     } catch (requestError) {
       setError(requestError.message);
+      return null;
     } finally {
       listRequestInFlight.current = false;
       setLoading(false);
@@ -146,22 +149,30 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
         ...(body ? { body: JSON.stringify(body) } : {})
       });
       setMessage(action.includes('payments') ? 'Payment request updated.' : 'Table session closed.');
-      await load();
-      await loadSelected(selectedId);
       if (result.verified_amount) setMessage(`Payment verified: ${money(result.verified_amount)}.`);
+      const nextSessions=await load();
+      if(nextSessions){
+        const nextSelectedId=nextSessions.some(session=>session.session_id===selectedId)
+          ?selectedId:nextSessions[0]?.session_id??null;
+        setSelectedId(nextSelectedId);
+        await loadSelected(nextSelectedId);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setBusy(false);
     }
+  }
 
-    async function closeSession() {
-      if (!selected?.closure_readiness?.eligible || role !== 'ADMIN') return;
-      const reason = window.prompt('Optional reason for closing this table session:', '');
-      if (reason === null) return;
-      if (!window.confirm(`Close ${selected.table_name}? The session is fully paid and all orders are complete.`)) return;
-      await runAction('sessions', `${selected.session_id}/close`, { reason });
-    }
+  async function closeSession() {
+    if (busy || !selected?.closure_readiness?.eligible || role !== 'ADMIN') return;
+    const reason = window.prompt('Optional reason for closing this table session:', '');
+    if (reason === null) return;
+    const confirmation = Number(selected.grand_total) === 0
+      ? `Close ${selected.table_name}? No payment is required and all orders are complete.`
+      : `Close ${selected.table_name}? The session is fully paid and all orders are complete.`;
+    if (!window.confirm(confirmation)) return;
+    await runAction('sessions', `${selected.session_id}/close`, { reason });
   }
 
   function openKhataPicker() {
@@ -231,11 +242,77 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
   const canCloseManually = role === 'ADMIN' && selected?.closure_readiness?.eligible;
   const isCustomerDue = selected && (selected.payment_status === 'DUE'
     || selected.payment_status === 'PARTIAL' && Number(selected.customer_id) > 0);
+  const savedInvoice = selected?.final_bill_snapshot || {};
+  const selectedInvoice = selected ? {
+    ...savedInvoice,
+    config: savedInvoice.config || savedInvoice.billing_config || selected.billing_config || {},
+    invoice_number: savedInvoice.invoice_number || `SESSION-${selected.session_id}`,
+    created_at: savedInvoice.created_at || selected.started_at,
+    table: {name: selected.table_name},
+    session: {id: selected.session_id, started_at: selected.started_at},
+    customer: {name: selected.customer_name || 'Walk-in Customer', mobile: selected.customer_mobile || ''},
+    items: savedInvoice.items || (selected.orders || []).filter(order => order.status !== 'CANCELLED')
+      .flatMap(order => order.items.map(item => ({
+        ...item, order_id: order.id, order_number: order.order_number || order.slip_no
+      }))),
+    subtotal: savedInvoice.subtotal ?? selected.subtotal,
+    discount: savedInvoice.discount ?? selected.discount,
+    tax_components: savedInvoice.tax_components || (Number(selected.tax_amount) > 0
+      ? [{name: 'Tax / GST', amount: Number(selected.tax_amount)}] : []),
+    grand_total: savedInvoice.grand_total ?? selected.grand_total,
+    amount_due: selected.amount_due,
+    payment_summary: {
+      payment_method: selected.payment_method || selected.requested_method,
+      payment_status: selected.payment_status,
+      cash_received: (selected.payments || []).filter(payment => payment.payment_type !== 'KHATA' && payment.method === 'CASH')
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0),
+      upi_verified: (selected.payments || []).filter(payment => payment.payment_type !== 'KHATA' && payment.method === 'UPI')
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0),
+      khata_credit: (selected.khata_entries || []).filter(entry => entry.entry_type === 'BILL')
+        .reduce((total, entry) => total + Number(entry.amount || 0), 0),
+      outstanding_balance: selected.payment_summary?.outstanding ?? selected.amount_due
+    }
+  } : null;
   const counts = {
     occupied: sessions.filter(session => ['ACTIVE', 'PAYMENT_REQUESTED'].includes(session.session_status)).length,
     billing: sessions.filter(session => session.final_bill_requested_at || session.session_status === 'PAYMENT_REQUESTED').length,
     available: tables.filter(table => !table.session_id).length
   };
+  function historyInvoice(session) {
+    const saved=session.final_bill_snapshot||{};
+    return {
+      ...saved,
+      config:saved.config||saved.billing_config||{},
+      invoice_number:saved.invoice_number||`SESSION-${session.session_id}`,
+      created_at:saved.created_at||session.ended_at||session.started_at,
+      table:{name:session.table_name||'—'},
+      session:{id:session.session_id,started_at:session.started_at},
+      customer:{name:session.customer_name||'Walk-in Customer',mobile:session.customer_mobile||''},
+      items:saved.items||(session.orders||[]).filter(order=>order.status!=='CANCELLED')
+        .flatMap(order=>order.items.map(item=>({...item,order_id:order.id,order_number:order.order_number}))),
+      subtotal:saved.subtotal??session.subtotal,
+      discount:saved.discount??session.discount,
+      tax_components:saved.tax_components||(Number(session.tax_amount)>0
+        ?[{name:'Tax / GST',amount:Number(session.tax_amount)}]:[]),
+      grand_total:saved.grand_total??session.grand_total,
+      amount_due:session.payment_summary?.outstanding_balance??saved.amount_due??0,
+      payment_summary:{
+        ...(saved.payment_summary||{}),
+        payment_method:session.payment_method,
+        payment_status:session.payment_status,
+        cash_received:session.payment_summary?.cash_received??saved.payment_summary?.cash_received??0,
+        upi_verified:session.payment_summary?.upi_verified??saved.payment_summary?.upi_verified??0,
+        khata_credit:session.payment_summary?.khata_credit??saved.payment_summary?.khata_credit??0,
+        outstanding_balance:session.payment_summary?.outstanding_balance??saved.amount_due??0
+      }
+    };
+  }
+  function printSelectedInvoice(format='a4') {
+    const printClass=format==='thermal'?'bill-print-thermal':'bill-print-a4';
+    document.body.classList.add(printClass);
+    try { window.print(); }
+    finally { document.body.classList.remove(printClass); }
+  }
 
   return (
     <main className="billing-page">
@@ -294,14 +371,10 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
                   ))}
                   {!selected.orders.length && <p className="billing-empty">No orders have been placed yet.</p>}
                 </div>
-                <div className="billing-total-list">
-                  <div><span>Subtotal</span><b>{money(selected.subtotal)}</b></div>
-                  <div><span>Tax / GST</span><b>{money(selected.tax_amount)}</b></div>
-                  {Number(selected.discount) > 0 && <div><span>Discount</span><b>−{money(selected.discount)}</b></div>}
-                  <footer><span>Total</span><strong>{money(selected.grand_total)}</strong></footer>
-                  {selected.requested_method === 'UPI' && selected.customer_reference && <div className="billing-upi-reference"><span>Customer UPI reference</span><b>{selected.customer_reference}</b></div>}
-                  {selected.payment_status === 'PAID' && <div><span>Verified payment</span><b>{money(selected.paid_amount)} · {selected.payment_method}</b></div>}
-                  {isCustomerDue && <div className="billing-khata-due"><span>Customer Khata outstanding</span><b>{money(selected.amount_due)} · Customer #{selected.customer_id}</b></div>}
+                <BillInvoice invoice={selectedInvoice}/>
+                <div className="billing-invoice-actions">
+                  <button type="button" onClick={()=>printSelectedInvoice('a4')}>Print A4 / Save PDF</button>
+                  <button type="button" onClick={()=>printSelectedInvoice('thermal')}>Print 80mm</button>
                 </div>
                 {selected.payments?.length > 0 && <section className="billing-payment-history">
                   <h3>Verified payments</h3>
@@ -344,6 +417,10 @@ export default function BillingSessions({ api, role, initialView = 'live' }) {
                   <small>{order.items.map(item => `${item.quantity} × ${item.item_name}`).join(' · ')}</small>
                 </div>)}
               </details>}
+              <details className="billing-history-orders">
+                <summary>View saved invoice</summary>
+                <div className="billing-history-invoice"><BillInvoice invoice={historyInvoice(session)}/></div>
+              </details>
             </article>
           )) : <p className="billing-empty">{historyTableId ? 'No history for this table yet.' : 'Select a table to view its session history.'}</p>}
         </section>

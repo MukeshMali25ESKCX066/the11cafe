@@ -40,6 +40,18 @@ test('paused timers freeze elapsed preparation time and overdue remains an estim
   assert.equal(reached.is_overdue, true);
 });
 
+test('preparation duration includes seconds and uses the persisted deadline', () => {
+  const order = {
+    status: 'PREPARING',
+    estimated_minutes: 2,
+    estimated_seconds: 30,
+    accepted_at_ms: start,
+    estimated_ready_at_ms: start + 150_000
+  };
+  assert.equal(computeOrderProgress(order, start + 60_000).remaining_seconds, 90);
+  assert.equal(computeOrderProgress(order, start + 150_000).progress_stage, 'TIME_REACHED');
+});
+
 test('manually confirmed ready and served states override timer progress', () => {
   for (const status of ['READY', 'SERVED']) {
     const progress = computeOrderProgress({

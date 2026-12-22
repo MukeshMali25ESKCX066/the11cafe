@@ -308,7 +308,109 @@
   color: var(--text-secondary);
 }
 
+.table-stat.pending > span {
+  background: #fff0cc;
+  color: #a86a00;
+}
+
+.table-stat.pending strong {
+  color: #a86a00;
+}
+
+.table-stat.occupied > span {
+  background: #dcf4e8;
+  color: #08784d;
+}
+
+.table-stat.occupied strong {
+  color: #176448;
+}
+
+.floor-table.available {
+  border-color: #cbd4cf;
+  background: #f1f3f2;
+  color: #596b62;
+}
+
+.floor-table.available small,
+.floor-legend .available-dot,
+.table-status.available i {
+  background: #9aa7a0;
+}
+
+.floor-table.pending {
+  border-color: #f3cb7c;
+  background: #fffaf0;
+}
+
+.floor-table.pending small,
+.floor-legend .pending-dot {
+  background: #f0b32f;
+  color: #6f4d00;
+}
+
+.floor-table.occupied {
+  border-color: #8bd0a7;
+  background: #f0fbf4;
+}
+
+.floor-table.occupied small {
+  background: #dcf4e8;
+  color: #08784d;
+}
+
+.floor-legend .occupied-dot {
+  background: #079669;
+}
+
+.table-status.available {
+  background: #eef1ef;
+  color: #56675e;
+}
+
+.table-status.pending {
+  background: #fff0cc;
+  color: #916000;
+}
+
+.table-status.pending i {
+  background: #f0b32f;
+}
+
+.table-status.occupied {
+  background: #dcf4e8;
+  color: #08784d;
+}
+
+.table-status.occupied i {
+  background: #079669;
+}
+
+.managed-table-card.pending {
+  border-left-color: #e8ad25;
+  background: #fffaf0;
+}
+
+.managed-table-card.occupied {
+  border-left-color: #08a16a;
+  background: #f0fbf4;
+}
+
+.table-thumb.pending {
+  background: linear-gradient(145deg, #fff1ce, #e7bd72);
+  color: #895b14;
+}
+
+.table-thumb.occupied {
+  background: linear-gradient(145deg, #d4f1df, #8bcaa3);
+  color: #15583e;
+}
+
 @media (max-width: 520px) {
+  .table-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .tables-page-heading h1 {
     font-size: 25px;
   }

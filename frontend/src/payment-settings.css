@@ -17,4 +17,59 @@
 .payment-settings-security{margin:0;padding:11px 12px;border:1px solid #f0dfb8;border-radius:9px;background:#fff9e9;color:#82621a;font-size:10px;line-height:1.55}
 .payment-settings-save{justify-self:start;min-height:38px;padding:9px 14px;font-size:11px}
 .payment-settings-save:disabled{opacity:.6;cursor:wait}
+.billing-settings-card textarea,.billing-settings-card select{width:100%;min-height:40px;padding:9px 11px;border:1px solid #dfe9e4;border-radius:9px;background:#fff;color:#244b3e}
+.billing-settings-card textarea{min-height:70px;resize:vertical}
 @media(max-width:600px){.payment-settings-card{padding:14px}.payment-settings-fields,.payment-settings-options{grid-template-columns:1fr}.payment-settings-card>header{align-items:flex-start}.payment-settings-save{width:100%}}
+
+.tax-billing-page{display:grid;gap:12px}
+.tax-billing-heading{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:14px;background:#075b43;color:#fff}
+.tax-billing-heading>span{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:#ffffff18;font-size:18px}
+.tax-billing-heading>div:nth-child(2){flex:1}
+.tax-billing-heading h2,.tax-billing-heading p{margin:0}
+.tax-billing-heading h2{font-size:20px}.tax-billing-heading p{margin-top:3px;color:#dceee5;font-size:11px}
+.tax-billing-actions{display:flex;gap:8px}
+.tax-billing-actions button{min-height:38px;padding:8px 12px;border-radius:10px;font-size:11px}
+.tax-billing-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(300px,.8fr);align-items:start;gap:12px}
+.tax-billing-panel{min-width:0;padding:14px;border:1px solid #e1ece6;border-radius:14px;background:#fff;box-shadow:0 5px 18px #174f4308}
+.tax-billing-panel h3{margin:0 0 10px;color:#075b43;font-size:13px}
+.billing-form-grid,.discount-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.billing-form-grid label,.discount-form-grid label,.invoice-settings-panel label{display:grid;gap:4px;color:#4d665a;font-size:10px;font-weight:800}
+.billing-form-grid input,.billing-form-grid textarea,.billing-form-grid select,.discount-form-grid input,.discount-form-grid select,.invoice-settings-panel textarea{width:100%;min-height:36px;padding:8px;border:1px solid #dbe8e1;border-radius:9px;background:#fff;color:#23483a;font-size:11px}
+.billing-form-grid textarea,.invoice-settings-panel textarea{min-height:62px;resize:vertical}
+.tax-rule-add{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:8px}
+.tax-rule-add input,.tax-rule-add select,.discount-form-grid input,.discount-form-grid select{min-height:36px;padding:7px;border:1px solid #dbe8e1;border-radius:8px;background:#fff;font-size:10px}
+.tax-rule-add button,.discount-form-grid>button{grid-column:1/-1;min-height:36px;border-radius:9px;font-size:10px}
+.tax-rule-table{display:grid;gap:3px}
+.tax-rule-table-head,.tax-rule-row{display:grid;grid-template-columns:1.2fr .7fr .7fr 1fr .7fr .7fr;align-items:center;gap:4px;font-size:9px}
+.tax-rule-table-head{padding:6px;border-radius:8px;background:#edf5f1;color:#557267}
+.tax-rule-row{padding:7px 6px;border-bottom:1px solid #edf2ef}.tax-rule-row .active{color:#08724d;font-weight:800}.tax-rule-row .inactive{color:#9a6a24}
+.danger-text{padding:4px;border:0;background:transparent;color:#b84a43;font-size:9px;font-weight:800}
+.tax-rule-actions,.discount-rule-actions{display:flex;justify-content:flex-end;gap:3px}.tax-rule-actions button,.discount-rule-actions button{min-height:24px;padding:3px 5px;border:0;border-radius:6px;background:#edf6f1;color:#075b43;font-size:8px;font-weight:800}.tax-rule-actions .danger-text,.discount-rule-actions .danger-text{background:transparent;color:#b84a43}
+.discount-rule-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:8px;border:1px solid #e2ece6;border-radius:9px;background:#f8fbf9;font-size:10px}
+.discount-rule-row span{display:grid}.discount-rule-row small{color:#73867d}
+.category-tax-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #edf2ef;font-size:10px}
+.category-tax-row select{max-width:180px;min-height:34px;padding:6px;border:1px solid #dbe8e1;border-radius:8px;font-size:10px}
+.billing-toggle{display:flex!important;align-items:flex-start;gap:8px;margin:7px 0;padding:9px;border:1px solid #e2ece6;border-radius:9px;background:#f8fbf9}
+.billing-toggle input{width:16px!important;height:16px;min-height:16px!important;accent-color:#08724d}
+.billing-toggle span{display:grid}.billing-toggle b{font-size:10px}.billing-toggle small{color:#73867d;font-size:9px}
+.live-preview-panel{grid-column:3;grid-row:1/span 5;position:sticky;top:10px}
+.live-preview-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.live-preview-heading button{min-height:32px;padding:6px 9px;border:1px solid #bcdcca;border-radius:8px;background:#eef7f2;color:#075b43;font-size:9px;font-weight:800}
+.preview-payment-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}.preview-payment-tabs button{min-height:28px;padding:5px 7px;border:1px solid #d8e8df;border-radius:14px;background:#f8fbf9;color:#587166;font-size:8px}.preview-payment-tabs button.active{border-color:#08724d;background:#08724d;color:#fff}
+.live-bill-preview{overflow:hidden;border:1px solid #bddfc8;border-radius:12px;background:#fff}
+.preview-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:0 10px 10px}.preview-actions button{min-height:32px;padding:6px;border:1px solid #bcdcca;border-radius:8px;background:#fff;color:#075b43;font-size:8px;font-weight:800}
+.billing-empty{margin:8px 0;padding:10px;border:1px dashed #d5e5dc;border-radius:9px;color:#73867d;font-size:9px;text-align:center}
+.billing-final-preview-overlay{position:fixed;z-index:1400;inset:0;display:grid;place-items:center;padding:18px;background:#10251b99;backdrop-filter:blur(5px)}
+.billing-final-preview{position:relative;width:min(760px,100%);max-height:90dvh;overflow:auto;padding:24px;border-radius:16px;background:#fff;box-shadow:0 20px 60px #10251b55}
+.billing-final-preview-close{position:absolute;top:10px;right:10px;width:34px;height:34px;border-radius:50%;background:#eef6f1;color:#075b43;font-size:20px}
+.billing-final-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.billing-final-actions button{min-height:38px;padding:8px 12px;border-radius:9px}
+@media(max-width:1100px){.tax-billing-grid{grid-template-columns:minmax(0,1fr) minmax(300px,.8fr)}.live-preview-panel{position:relative;top:auto;grid-column:2;grid-row:3/span 4}}
+@media(max-width:760px){.tax-billing-heading{align-items:flex-start}.tax-billing-actions{flex-direction:column}.tax-billing-grid{grid-template-columns:1fr}.live-preview-panel{position:relative;grid-column:1;grid-row:auto}.billing-form-grid,.discount-form-grid{grid-template-columns:1fr}.tax-rule-add{grid-template-columns:1fr 1fr}.tax-rule-table-head{display:none}.tax-rule-row{grid-template-columns:1fr 1fr;gap:5px}}
+@media(max-width:480px){.tax-billing-heading{flex-wrap:wrap}.tax-billing-actions{width:100%;flex-direction:row}.tax-billing-actions button{flex:1}.tax-rule-add{grid-template-columns:1fr}.preview-payment-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.preview-actions{grid-template-columns:1fr}}
+
+@media print{
+ .shell aside,.shell nav,.shell .notification-center,.payment-settings-card,.tax-billing-page>*:not(.billing-final-preview-overlay){display:none!important}
+ .billing-preview-print .payment-settings-page{display:block!important}
+ .billing-preview-print .billing-final-preview-overlay{position:static!important;display:block!important;padding:0!important;background:#fff!important;backdrop-filter:none!important}
+ .billing-preview-print .billing-final-preview{width:100%!important;max-height:none!important;overflow:visible!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+ .billing-final-preview-close,.billing-final-actions{display:none!important}
+}

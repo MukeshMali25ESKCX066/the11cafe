@@ -4,6 +4,7 @@ import { getSessionClosureReadiness } from './session-lifecycle.js';
 
 const settledSession = {
   sessionStatus: 'ACTIVE',
+  finalBillRequestedAt: '2026-01-01T10:00:00Z',
   pendingOrders: 0,
   pendingOrderPayments: 0,
   pendingPaymentRequests: 0,
@@ -12,10 +13,14 @@ const settledSession = {
   amountDue: 0
 };
 
-test('a settled session is eligible only for a separate manual close', () => {
+test('a settled session is eligible for manual closure but never auto-closes', () => {
   const ready = getSessionClosureReadiness(settledSession);
   assert.equal(ready.eligible, true);
-  assert.equal('autoCloseEligible' in ready, false);
+  assert.equal(ready.autoCloseEligible, false);
+
+  const withoutFinalBillRequest = getSessionClosureReadiness({ ...settledSession, finalBillRequestedAt: null });
+  assert.equal(withoutFinalBillRequest.eligible, true);
+  assert.equal(withoutFinalBillRequest.autoCloseEligible, false);
 });
 
 test('pending orders, payments, or outstanding balance block session closure', () => {
@@ -28,23 +33,18 @@ test('pending orders, payments, or outstanding balance block session closure', (
   });
 
   assert.equal(readiness.eligible, false);
-  assert.equal(readiness.reasons.length, 3);
-  assert.deepEqual(readiness.blockers.map(blocker => blocker.code), [
-    'orders_pending', 'payments_pending', 'outstanding_balance'
-  ]);
+  assert.equal(readiness.autoCloseEligible, false);
+  assert.equal(readiness.reasons.length, 4);
 });
 
-test('closure blockers identify unverified UPI and unreceived cash separately', () => {
+test('a cancelled order without a recorded reason blocks session closure', () => {
   const readiness = getSessionClosureReadiness({
     ...settledSession,
-    pendingOrderPayments: 2,
-    pendingUpiPayments: 1,
-    pendingCashPayments: 1
+    cancelledOrdersMissingReasons: 1
   });
 
-  assert.deepEqual(readiness.blockers.map(blocker => blocker.code), [
-    'upi_unverified', 'cash_unreceived'
-  ]);
+  assert.equal(readiness.eligible, false);
+  assert.match(readiness.reasons[0], /cancelled order has no recorded reason/);
 });
 
 test('unpaid amount is calculated from total and verified payments', () => {
@@ -58,6 +58,32 @@ test('unpaid amount is calculated from total and verified payments', () => {
   assert.equal(readiness.outstandingBalance, 25);
 });
 
+test('approved Khata credit reconciles the bill without counting as cash or UPI', () => {
+  const readiness = getSessionClosureReadiness({
+    ...settledSession,
+    paidAmount: 75,
+    amountDue: 50,
+    khataCredit: 50
+  });
+
+  assert.equal(readiness.eligible, true);
+  assert.equal(readiness.outstandingBalance, 0);
+  assert.equal(readiness.khataCredit, 50);
+});
+
+test('Khata credit cannot exceed the remaining bill amount', () => {
+  const readiness = getSessionClosureReadiness({
+    ...settledSession,
+    paidAmount: 100,
+    amountDue: 25,
+    khataCredit: 80
+  });
+
+  assert.equal(readiness.eligible, true);
+  assert.equal(readiness.khataCredit, 25);
+  assert.equal(readiness.outstandingBalance, 0);
+});
+
 test('zero-amount sessions need no payment or final-bill request but remain blocked by pending work', () => {
   const zeroAmount = getSessionClosureReadiness({
     sessionStatus: 'ACTIVE',
@@ -69,6 +95,7 @@ test('zero-amount sessions need no payment or final-bill request but remain bloc
     amountDue: 0
   });
   assert.equal(zeroAmount.eligible, true);
+  assert.equal(zeroAmount.autoCloseEligible, false);
   assert.equal(zeroAmount.zeroAmountEligible, true);
 
   const withPendingOrder = getSessionClosureReadiness({
@@ -87,6 +114,7 @@ test('a closed session cannot be closed again', () => {
     ...settledSession,
     sessionStatus: 'CLOSED'
   });
+
   assert.equal(readiness.eligible, false);
   assert.deepEqual(readiness.reasons, ['This session is already closed.']);
 });

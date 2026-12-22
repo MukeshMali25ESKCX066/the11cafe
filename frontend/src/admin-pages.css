@@ -20,6 +20,7 @@
 .kitchen-order-receipt>header b{font-size:12px}
 .kitchen-timer-panel{display:flex;align-items:center;gap:14px;max-width:440px;margin:12px auto;padding:12px;border:1px solid #e3ece6;border-radius:13px;background:#f8fbf9}
 .kitchen-timer-panel .circular-order-clock{flex:0 0 116px;width:116px}
+.kitchen-timer-panel .preparation-timer{flex:0 0 116px;width:116px}
 .kitchen-timer-panel .circular-clock-waiting{flex:0 0 116px;min-height:116px;padding:12px}
 .kitchen-timer-panel .circular-clock-waiting>span{font-size:18px}
 .kitchen-timer-panel .circular-clock-waiting b{font-size:9px}
@@ -41,7 +42,7 @@
 .orders-table .order-view-button{font-weight:800}
 @media(max-width:560px){
  .kitchen-timer-panel{align-items:flex-start;padding:9px}
- .kitchen-timer-panel .circular-order-clock,.kitchen-timer-panel .circular-clock-waiting{flex-basis:100px;width:100px;min-height:100px}
+ .kitchen-timer-panel .circular-order-clock,.kitchen-timer-panel .preparation-timer,.kitchen-timer-panel .circular-clock-waiting{flex-basis:100px;width:100px;min-height:100px}
  .kitchen-order-controls{align-items:stretch}
  .kitchen-order-controls>label{flex:1 1 100%}
  .kitchen-order-controls button{flex:1 1 auto}

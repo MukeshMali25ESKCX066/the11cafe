@@ -219,11 +219,6 @@
 .order-payment-session span{color:#587564;font-size:9px;font-weight:900;letter-spacing:.9px}
 .order-payment-session strong{overflow-wrap:anywhere;color:#075b43;font:800 17px Manrope}
 .order-payment-instruction{margin:12px 0;color:#557163;font-size:11px;line-height:1.5;text-align:center}
-.order-payment-status-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:12px 0;padding:12px;border:1px solid #d5e9dd;border-radius:14px;background:#f3faf6}
-.order-payment-status-actions>strong{flex:1 0 100%;color:#175b43;font-size:12px;text-align:center}
-.order-payment-status-actions>button{min-height:36px;padding:8px 11px;border:1px solid #c9dfd1;border-radius:10px;background:#fff;color:#175b43;font:700 10px Manrope;cursor:pointer}
-.order-payment-status-actions>button:disabled{opacity:.55;cursor:wait}
-.order-payment-status-actions>p{flex:1 0 100%;margin:2px 0 0;color:#85553b;font-size:10px;line-height:1.45;text-align:center}
 .order-payment-qr-wrap{display:grid;place-items:center;width:min(310px,100%);aspect-ratio:1/1;margin:10px auto 12px;padding:11px;border:1px solid #e2ebe5;border-radius:18px;background:#fff;box-shadow:0 8px 24px #174f430c}
 .order-payment-qr{width:100%;height:100%;margin:0;border:0;border-radius:9px;background:#fff;object-fit:contain;object-position:center}
 .order-payment-qr-unavailable{display:grid;place-items:center;min-height:100px;margin:12px 0;padding:18px;border:1px dashed #c9ded1;border-radius:14px;background:#f3faf6;color:#587564;font-size:12px;text-align:center}
@@ -331,4 +326,38 @@
 @media(prefers-reduced-motion:reduce){
  .order-payment-option{transition:none}
  .order-payment-status.pending i{animation:none}
+}
+
+.order-payment-status-panel{
+ display:flex;
+ align-items:center;
+ justify-content:space-between;
+ gap:12px;
+ margin:10px 0;
+ padding:10px 12px;
+ border:1px solid #dce8e1;
+ border-radius:12px;
+ background:#f7faf8;
+ text-align:left;
+}
+.order-payment-status-panel>span{color:#657a6f;font-size:11px;font-weight:800}
+.order-payment-status-panel strong{display:flex;align-items:center;gap:7px;color:#8a5b12;font-size:11px}
+.order-payment-status-panel i{width:7px;height:7px;border-radius:50%;background:#d89432;box-shadow:0 0 0 4px #d8943220}
+.order-payment-upi-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0 14px}
+.order-payment-upi-actions button{min-height:40px;border:1px solid #cadfd2;border-radius:10px;background:#fff;color:#235642;font-size:11px;font-weight:800}
+.order-payment-upi-actions button:last-child{background:#eef6f1}
+.payment-cancel-overlay{position:fixed;z-index:1200;inset:0;display:grid;place-items:center;padding:18px;background:#10251b99;backdrop-filter:blur(5px)}
+.payment-cancel-modal{width:min(520px,100%);padding:26px;border:1px solid #dfeae3;border-radius:20px;background:#fff;box-shadow:0 24px 70px #10251b40;text-align:center}
+.payment-cancel-icon{display:grid;place-items:center;width:54px;height:54px;margin:0 auto 14px;border-radius:50%;background:#eef7f1;color:#08704b;font-size:22px;font-weight:900}
+.payment-cancel-icon.uncertain{background:#fff4d8;color:#9a650e}
+.payment-cancel-icon.success{background:#dff4e8;color:#08704b}
+.payment-cancel-modal h2{margin:0;color:#173c31;font-size:21px;line-height:1.35}
+.payment-cancel-modal p{margin:10px auto 20px;max-width:430px;color:#66796f;font-size:13px;line-height:1.55}
+.payment-cancel-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.payment-cancel-actions button{min-height:48px;padding:10px 14px;border-radius:12px;font-size:13px;font-weight:800}
+.payment-cancel-success-actions{grid-template-columns:1fr 1fr 1fr}
+@media(max-width:560px){
+ .order-payment-upi-actions{grid-template-columns:1fr}
+ .payment-cancel-modal{padding:22px 16px}
+ .payment-cancel-actions,.payment-cancel-success-actions{grid-template-columns:1fr}
 }

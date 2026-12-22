@@ -33,7 +33,7 @@ const Reviews = lazy(() => import("./components/Reviews"));
 const Contact = lazy(() => import("./components/Contact"));
 const Footer = lazy(() => import("./components/Footer"));
 
-function DeferredSection({ id, children, minHeight = "100dvh" }) {
+function DeferredSection({ id, children, minHeight = "100svh" }) {
   const sectionRef = useRef(null);
   const [isNearViewport, setIsNearViewport] = useState(false);
 
@@ -69,7 +69,7 @@ function DeferredSection({ id, children, minHeight = "100dvh" }) {
       id={id}
       ref={sectionRef}
       className="homepage-deferred-section"
-      data-section-height={minHeight.startsWith("120") ? "long" : "default"}
+      style={{ minHeight }}
       data-home-nav-section
     >
       {isNearViewport ? (
